@@ -15,6 +15,8 @@ uniform float roughness_v = 0.32;
 uniform float is_dark = 0.0;
 uniform vec3 pattern_seed = vec3(0.0);
 uniform float caustic_strength = 0.35;
+uniform float gill_pink = 0.3;
+uniform float nacre = 0.5;
 
 uniform float swim_phase = 0.0;
 uniform float swim_amp = 0.08;
@@ -80,31 +82,42 @@ void vertex() {
 	world_nrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
-// Overlapping scales: each scale is a disc anchored at its front edge; the
-// scale nearer the head lies on top, so only the rounded rear edges show.
-// Returns (height rising toward the free edge, seam darkness).
-vec2 scales(vec2 uv) {
-	vec2 g = vec2(uv.x * 24.0, uv.y * 22.0);
+float h21(vec2 p) {
+	p = fract(p * vec2(123.34, 456.21));
+	p += dot(p, p + 45.32);
+	return fract(p.x * p.y);
+}
+
+// Small overlapping scales, staggered rows following the body (uv runs
+// head->tail and around). Each scale is a disc anchored at its front edge with
+// a jittered centre and size; the scale nearer the head lies on top, so only
+// soft rounded rear edges show. Returns (cup height, rim, scale id).
+vec3 scales(vec2 uv) {
+	vec2 g = vec2(uv.x * 34.0, uv.y * 52.0);
 	float r0 = floor(g.x);
 	float h = 0.0;
-	float seam = 0.0;
-	const float R = 0.95;
+	float rim = 0.0;
+	float id = 0.0;
 	for (int k = 0; k < 2; k++) {
 		float rr = r0 - float(k); // rear row first, front row overwrites
 		float off = mod(rr, 2.0) * 0.5;
 		float c0 = floor(g.y - off);
 		for (int j = -1; j < 2; j++) {
-			vec2 anchor = vec2(rr, c0 + float(j) + off + 0.5);
-			vec2 q = (g - anchor) * vec2(1.0, 1.25);
+			float cc = c0 + float(j);
+			float hh = h21(vec2(rr, cc));
+			vec2 anchor = vec2(rr + (hh - 0.5) * 0.18, cc + off + 0.5 + (fract(hh * 7.1) - 0.5) * 0.2);
+			float R = 0.92 + 0.16 * fract(hh * 13.7);
+			vec2 q = (g - anchor) * vec2(1.0, 1.2);
 			float d = length(q);
-			if (q.x >= -0.05 && d < R) {
+			if (q.x >= -0.08 && d < R) {
 				float t = d / R;
-				h = 0.35 + 0.65 * t * t;
-				seam = smoothstep(0.82, 1.0, t);
+				h = 0.4 + 0.6 * t * t;
+				rim = smoothstep(0.78, 1.0, t);
+				id = hh;
 			}
 		}
 	}
-	return vec2(h, seam);
+	return vec3(h, rim, id);
 }
 
 vec3 bump(vec3 n, vec3 pos, float h, float k) {
@@ -121,16 +134,15 @@ vec3 bump(vec3 n, vec3 pos, float h, float k) {
 
 void fragment() {
 	float u = UV.x;
-	// No scales on the head or close to the tail root.
-	float scale_mask = smoothstep(0.17, 0.27, u) * (1.0 - smoothstep(0.93, 1.0, u));
-	vec2 sc = scales(UV);
-	// Fade the scale pattern out where it would alias (far away / grazing).
-	float px_size = length(fwidth(UV * 24.0));
-	float aa = 1.0 - smoothstep(0.35, 0.9, px_size);
-	scale_mask *= aa;
+	// No scales on the head or right at the tail root.
+	float scale_mask = smoothstep(0.2, 0.3, u) * (1.0 - smoothstep(0.94, 1.0, u));
+	vec3 sc = scales(UV);
+	// Fade the pattern where it would alias (far away / grazing).
+	float px_size = length(fwidth(UV * vec2(34.0, 52.0)));
+	float aa = 1.0 - smoothstep(0.3, 0.85, px_size);
+	float sm = scale_mask * aa;
 
 	vec3 col = base_color;
-	// Calico / patches.
 	if (spot_amount > 0.0) {
 		float n = fbm(obj_pos * vec3(4.0, 5.0, 5.0) + pattern_seed);
 		float s = smoothstep(0.62 - spot_amount * 0.25, 0.68 - spot_amount * 0.25, n);
@@ -139,33 +151,52 @@ void fragment() {
 		float sb = smoothstep(0.74 - black_amount * 0.12, 0.78 - black_amount * 0.12, nb);
 		col = mix(col, vec3(0.03, 0.03, 0.04), sb * step(0.001, black_amount));
 	}
-	// Belly a touch lighter, back a touch deeper.
+	// Belly lighter, back a touch deeper.
 	float up = clamp(world_nrm.y, -1.0, 1.0);
-	col *= mix(1.04, 0.94, smoothstep(-0.6, 0.9, up) * (1.0 - is_dark * 0.5));
-	col = mix(col, col * scale_dark / max(base_color, vec3(0.01)), sc.y * mix(0.2, 0.4, is_dark) * scale_mask);
-	col += sc.x * 0.05 * scale_mask * (1.0 - is_dark * 0.6);
+	col *= mix(1.04, 0.95, smoothstep(-0.6, 0.9, up) * (1.0 - is_dark * 0.5));
+	// Pink of the gills showing through just behind the gill cover.
+	float gx = 0.25 - 1.1 * pow(obj_pos.y + 0.02, 2.0);
+	float gd = obj_pos.x - gx;
+	float gill = exp(-pow((gd + 0.015) / 0.035, 2.0)) * smoothstep(0.2, 0.05, abs(obj_pos.y + 0.03));
+	col = mix(col, col * vec3(1.0, 0.72, 0.76), gill * gill_pink);
+	// Very soft scale rims (a hint of tone, not outlines).
+	col = mix(col, col * scale_dark / max(base_color, vec3(0.01)), sc.y * mix(0.03, 0.07, is_dark) * sm);
 
-	vec3 n = bump(NORMAL, VERTEX, sc.x * scale_mask, 0.0016);
+	vec3 n = bump(NORMAL, VERTEX, sc.x * sm, 0.0005);
+	// Each scale is tilted a little differently so it catches light on its own.
+	vec3 tilt = (vec3(sc.z, fract(sc.z * 17.3), fract(sc.z * 31.7)) - 0.5) * 0.9;
+	vec3 nf = normalize(n + (tilt - n * dot(n, tilt)) * sm);
 	NORMAL = n;
 
 	float ndv = clamp(dot(n, VIEW), 0.0, 1.0);
 	float fres = pow(1.0 - ndv, 2.5);
-	vec3 irid = 0.5 + 0.5 * cos(6.2831 * (fres * 1.3 + u * 0.7 + sc.x * 0.15 + vec3(0.0, 0.33, 0.67)));
+	vec3 lv = normalize((VIEW_MATRIX * vec4(0.5, 1.0, 0.7, 0.0)).xyz);
+	vec3 hv = normalize(lv + VIEW);
+	float glint = pow(clamp(dot(nf, hv), 0.0, 1.0), 220.0) * sm * (0.4 + 0.6 * sc.x);
+	float glint2 = pow(clamp(dot(nf, normalize(VIEW + vec3(0.0, 0.3, 0.0))), 0.0, 1.0), 300.0) * sm;
+
+	// Nacre: a warm-cool pearl sheen that shifts with angle.
+	float pp = fres * 1.4 + dot(nf, vec3(0.3, 0.6, 0.0)) * 0.6 + u * 0.4;
+	vec3 pearl = mix(vec3(1.0, 0.84, 0.88), vec3(0.8, 0.9, 1.0), 0.5 + 0.5 * cos(6.2831 * pp));
+	vec3 irid = 0.5 + 0.5 * cos(6.2831 * (fres * 1.3 + u * 0.7 + vec3(0.0, 0.33, 0.67)));
 
 	float cau = caustic(world_pos.xz * 0.55 + vec2(world_pos.y * 0.1), TIME * 0.35);
 	float cau_mask = smoothstep(-0.3, 0.8, world_nrm.y);
 
 	ALBEDO = col;
 	ROUGHNESS = roughness_v;
-	SPECULAR = 0.6;
+	SPECULAR = 0.55;
 	METALLIC = 0.0;
-	// Pearly glow: soft self light so white fish read as luminous, plus rim/sheen and iridescence.
-	vec3 em = col * mix(0.06, 0.02, is_dark);
-	em += sheen_color * fres * mix(0.45, 0.35, is_dark);
-	em += irid * fres * iridescence * 0.22;
-	em += irid * sc.x * scale_mask * iridescence * 0.04;
-	em += vec3(1.0, 0.98, 0.95) * cau * cau_mask * caustic_strength * mix(0.5, 0.25, is_dark);
+	vec3 em = col * mix(0.07, 0.02, is_dark);
+	em += sheen_color * fres * mix(0.32, 0.3, is_dark);
+	em += pearl * (0.05 + fres * 0.35) * nacre * (1.0 - is_dark);
+	em += irid * fres * iridescence * 0.1;
+	// Subsurface glow where the body is thin: silhouette edges and the peduncle.
+	float thin = pow(1.0 - ndv, 1.6) * 0.6 + smoothstep(0.78, 1.0, u) * 0.4;
+	em += col * vec3(1.0, 0.86, 0.82) * thin * 0.22 * (1.0 - is_dark * 0.8);
+	em += mix(vec3(1.0, 0.97, 0.94), pearl, 0.5) * (glint * 0.7 + glint2 * 0.3) * mix(1.0, 0.4, is_dark);
+	em += vec3(1.0, 0.98, 0.95) * cau * cau_mask * caustic_strength * mix(0.45, 0.22, is_dark);
 	EMISSION = em;
-	RIM = 0.4;
+	RIM = 0.35;
 	RIM_TINT = 0.6;
 }

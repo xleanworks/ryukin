@@ -9,6 +9,7 @@ extends Node3D
 
 const BODY_SHADER := preload("res://shaders/fish_body.gdshader")
 const FIN_SHADER := preload("res://shaders/fish_fin.gdshader")
+const EYE_SHADER := preload("res://shaders/fish_eye.gdshader")
 
 enum Variant { WHITE, BLACK, CALICO, ORANGE, GOLD }
 const VARIANT_NAMES := ["White", "Black telescope", "Calico", "Orange", "Gold"]
@@ -16,35 +17,35 @@ const VARIANT_NAMES := ["White", "Black telescope", "Calico", "Orange", "Gold"]
 ## Look of each variant. Colours are sRGB.
 const LOOKS := {
 	Variant.WHITE: {
-		"body": {"h": 0.33, "hb": 0.25, "w": 0.2, "hump": 0.09},
+		"body": {"h": 0.37, "hb": 0.29, "head": 0.105, "w": 0.185, "ped": 0.07},
 		"base": Color(0.93, 0.92, 0.95), "scale_dark": Color(0.74, 0.72, 0.82),
 		"sheen": Color(0.86, 0.88, 1.0), "irid": 0.9, "rough": 0.32,
-		"fin": Color(0.98, 0.97, 1.0), "fin_op": 0.74, "fin_tint": Color(0.86, 0.84, 0.98),
+		"fin": Color(0.98, 0.97, 1.0), "fin_op": 0.8, "fin_tint": Color(0.86, 0.84, 0.98),
 		"spot": Color(1, 1, 1), "spot_amt": 0.0, "black_amt": 0.0, "dark": 0.0, "tele": false,
 	},
 	Variant.BLACK: {
-		"body": {"h": 0.31, "hb": 0.26, "w": 0.21, "hump": 0.05},
+		"body": {"h": 0.34, "hb": 0.28, "head": 0.115, "w": 0.19, "ped": 0.07},
 		"base": Color(0.07, 0.07, 0.09), "scale_dark": Color(0.015, 0.015, 0.02),
 		"sheen": Color(0.42, 0.46, 0.66), "irid": 0.45, "rough": 0.38,
 		"fin": Color(0.08, 0.08, 0.1), "fin_op": 0.9, "fin_tint": Color(0.28, 0.26, 0.4),
 		"spot": Color(1, 1, 1), "spot_amt": 0.0, "black_amt": 0.0, "dark": 1.0, "tele": true,
 	},
 	Variant.CALICO: {
-		"body": {"h": 0.33, "hb": 0.25, "w": 0.2, "hump": 0.09},
+		"body": {"h": 0.37, "hb": 0.29, "head": 0.105, "w": 0.185, "ped": 0.07},
 		"base": Color(0.97, 0.95, 0.94), "scale_dark": Color(0.82, 0.78, 0.8),
 		"sheen": Color(1.0, 0.9, 0.88), "irid": 0.6, "rough": 0.34,
 		"fin": Color(1.0, 0.95, 0.93), "fin_op": 0.72, "fin_tint": Color(1.0, 0.66, 0.5),
 		"spot": Color(1.0, 0.36, 0.12), "spot_amt": 0.55, "black_amt": 0.3, "dark": 0.0, "tele": false,
 	},
 	Variant.ORANGE: {
-		"body": {"h": 0.33, "hb": 0.25, "w": 0.2, "hump": 0.09},
+		"body": {"h": 0.37, "hb": 0.29, "head": 0.105, "w": 0.185, "ped": 0.07},
 		"base": Color(1.0, 0.43, 0.12), "scale_dark": Color(0.8, 0.24, 0.05),
 		"sheen": Color(1.0, 0.82, 0.62), "irid": 0.45, "rough": 0.33,
 		"fin": Color(1.0, 0.55, 0.3), "fin_op": 0.68, "fin_tint": Color(1.0, 0.8, 0.65),
 		"spot": Color(1, 1, 1), "spot_amt": 0.0, "black_amt": 0.0, "dark": 0.0, "tele": false,
 	},
 	Variant.GOLD: {
-		"body": {"h": 0.33, "hb": 0.25, "w": 0.2, "hump": 0.09},
+		"body": {"h": 0.37, "hb": 0.29, "head": 0.105, "w": 0.185, "ped": 0.07},
 		"base": Color(1.0, 0.76, 0.3), "scale_dark": Color(0.82, 0.52, 0.12),
 		"sheen": Color(1.0, 0.95, 0.72), "irid": 0.6, "rough": 0.3,
 		"fin": Color(1.0, 0.86, 0.55), "fin_op": 0.66, "fin_tint": Color(1.0, 0.95, 0.8),
@@ -75,6 +76,7 @@ var chew := 0.0
 var push := Vector3.ZERO
 var seed_f := 0.0
 var bend := 0.0
+var fin_time := 0.0
 
 
 func setup(p_variant: int, p_size: float, start: Vector3) -> void:
@@ -114,14 +116,13 @@ func setup(p_variant: int, p_size: float, start: Vector3) -> void:
 	fin_mat.set_shader_parameter("opacity", look.fin_op)
 	fin_mat.set_shader_parameter("is_dark", look.dark)
 	fin_mat.set_shader_parameter("tint_amount", 0.55 if variant == Variant.CALICO else 0.25)
+	fin_mat.set_shader_parameter("seed", seed_f)
+	body_mat.set_shader_parameter("gill_pink", 0.0 if look.dark > 0.5 else (0.5 if variant == Variant.WHITE else 0.25))
+	body_mat.set_shader_parameter("nacre", 1.0 if variant == Variant.WHITE else (0.5 if variant == Variant.CALICO else 0.3))
 
-	var eye_mat := StandardMaterial3D.new()
-	eye_mat.vertex_color_use_as_albedo = true
-	eye_mat.vertex_color_is_srgb = true
-	eye_mat.roughness = 0.08
-	eye_mat.metallic_specular = 0.9
-	eye_mat.rim_enabled = true
-	eye_mat.rim = 0.4
+	var eye_mat := ShaderMaterial.new()
+	eye_mat.shader = EYE_SHADER
+	eye_mat.set_shader_parameter("is_dark", look.dark)
 
 	mesh_instance.set_surface_override_material(0, body_mat)
 	mesh_instance.set_surface_override_material(1, fin_mat)
@@ -134,7 +135,7 @@ func heading() -> Vector3:
 
 
 func mouth_position() -> Vector3:
-	return to_global(Vector3(0.44, -0.03, 0.0))
+	return to_global(Vector3(0.43, -0.03, 0.0))
 
 
 ## Called every frame by main.gd.
@@ -219,6 +220,8 @@ func step(dt: float, world) -> void:
 		m.set_shader_parameter("swim_amp", amp)
 		m.set_shader_parameter("turn", bend)
 	fin_mat.set_shader_parameter("flutter", 0.8 + speed * 1.2)
+	fin_time += dt * (0.85 + speed * 1.6 + absf(turn_rate) * 0.3)
+	fin_mat.set_shader_parameter("fin_time", fin_time)
 
 
 func _pick_wander(world) -> void:
@@ -316,23 +319,49 @@ class Surf:
 		return arr
 
 
-static func _shp(u: float, pk: float, ex: float) -> float:
-	if u < pk:
-		return pow(sin(PI * 0.5 * u / pk), ex)
-	return pow(maxf(0.0, cos(PI * 0.5 * (u - pk) / (1.0 - pk))), 1.15)
-
-
 ## Cross-section of the body at u (0 = nose, 1 = tail root).
+## A ryukin: short blunt rounded head, a steep hump rising behind it so the
+## head sits lower than the shoulder, a deep egg-shaped belly, a laterally
+## compressed body and a short thick caudal peduncle.
 static func _prof(o: Dictionary, u: float) -> Dictionary:
-	var k := pow(u / 0.1, 0.42) if u < 0.1 else 1.0
-	var top: float = k * (o.h * _shp(u, 0.42, 0.5) * (1.0 - 0.1 * u) + 0.075 * u + o.hump * exp(-pow((u - 0.45) / 0.2, 2.0)))
-	var bot: float = k * (o.hb * _shp(u, 0.47, 0.5) + 0.06 * u)
-	var wid: float = k * (o.w * _shp(u, 0.38, 0.5) + 0.045 * u)
-	return {"x": 0.40 - u * 1.08, "top": top - 0.02, "bot": -bot - 0.02, "wid": wid}
+	# Rounded dome over the front so the snout is short, blunt and round.
+	var d := sqrt(maxf(0.0, 1.0 - pow(1.0 - minf(u / 0.15, 1.0), 2.0)))
+	var hd: float = o.head
+	var top: float
+	if u < 0.44:
+		# Low head, then the back climbs steeply into the hump.
+		top = hd * d + (o.h - hd) * smoothstep(0.07, 0.44, u)
+	else:
+		top = lerpf(o.ped + 0.015, o.h, pow(cos(PI * 0.5 * (u - 0.44) / 0.56), 0.8))
+	var bot: float
+	if u < 0.5:
+		bot = hd * 1.05 * d + (o.hb - hd * 1.05) * pow(smoothstep(0.02, 0.5, u), 0.8)
+	else:
+		bot = lerpf(o.ped, o.hb, pow(cos(PI * 0.5 * (u - 0.5) / 0.5), 0.75))
+	var wid: float
+	if u < 0.42:
+		wid = 0.105 * d + (o.w - 0.105) * smoothstep(0.04, 0.42, u)
+	else:
+		wid = lerpf(0.045, o.w, pow(cos(PI * 0.5 * (u - 0.42) / 0.58), 0.85))
+	return {"x": 0.42 - u * 1.0, "top": top - 0.02, "bot": -bot - 0.02, "wid": wid}
+
+
+## Surface point of the body at (u, height fraction sa in [-1,1]) on one side.
+static func _surf(o: Dictionary, u: float, yf: float, side: float) -> Vector3:
+	var q := _prof(o, u)
+	var y: float = lerpf(-0.02, q.top, yf) if yf >= 0.0 else lerpf(-0.02, q.bot, -yf)
+	var ca := sqrt(maxf(0.0, 1.0 - yf * yf))
+	return Vector3(q.x, y, side * q.wid * ca)
 
 
 static func _bell(s: float, pk: float) -> float:
 	return pow(s / pk if s < pk else (1.0 - s) / (1.0 - pk), 0.7)
+
+
+## Fin vertex colour encodes (type/4, side, layer) for the fin shader.
+static func _fin_col(type: int, side: float, layer: float) -> Callable:
+	var c := Color(type * 0.25, side * 0.5 + 0.5, layer, 1.0)
+	return func(_s, _t): return c
 
 
 static func _build_mesh(v: int) -> ArrayMesh:
@@ -344,6 +373,8 @@ static func _build_mesh(v: int) -> ArrayMesh:
 
 	# ---------------- body
 	var body := Surf.new()
+	var NI := 64
+	var NJ := 44
 	var body_f := func(u: float, a: float):
 		var q := _prof(o, u)
 		var ang: float = a * TAU
@@ -351,10 +382,10 @@ static func _build_mesh(v: int) -> ArrayMesh:
 		var ca := cos(ang)
 		var hgt: float = (q.top + 0.02) if sa >= 0.0 else (-(q.bot + 0.02))
 		var y := hgt * sa - 0.02
-		# Slightly flat-sided, keel-shaped belly.
-		var z: float = q.wid * ca * (1.0 - 0.08 * pow(absf(sa), 3.0))
+		# Flat-sided, compressed flanks with a rounded back.
+		var z: float = q.wid * ca * (1.0 - 0.1 * pow(absf(sa), 3.0))
 		return Vector3(q.x, y, z)
-	body.grid(56, 40, body_f, uvst, zero2, white, true)
+	body.grid(NI, NJ, body_f, uvst, zero2, white, true)
 	# Cap the tail root.
 	var last := _prof(o, 1.0)
 	var cap_c := body.verts.size()
@@ -362,97 +393,108 @@ static func _build_mesh(v: int) -> ArrayMesh:
 	body.uvs.append(Vector2(1.0, 0.5))
 	body.uv2s.append(Vector2.ZERO)
 	body.cols.append(Color.WHITE)
-	var ring0 := 56 * 41
-	for j in 40:
+	var ring0 := NI * (NJ + 1)
+	for j in NJ:
 		body.idx.append_array([ring0 + j, cap_c, ring0 + j + 1])
 
+	var eye_u := 0.15
 	if look.tele:
-		var ep := _prof(o, 0.17)
 		for side in [-1.0, 1.0]:
-			var eg := Vector3(ep.x, 0.05, side * ep.wid * 0.62)
-			_sphere(body, eg + Vector3(0.0, 0.0, side * 0.075), Vector3(0.095, 0.095, 0.09), Vector3.ZERO, 16, 20)
+			var eg := _surf(o, eye_u + 0.02, 0.25, side)
+			_sphere(body, eg + Vector3(0.0, 0.0, side * 0.06), Vector3(0.085, 0.085, 0.085), Vector3.ZERO, 16, 20)
 
 	# ---------------- fins (all in one translucent surface)
 	var fins := Surf.new()
-	var tb := _prof(o, 0.97)
-	for side in [-1.0, 1.0]:
-		var ph: float = side * 1.3
-		var tail_f := func(s: float, t: float):
-			var ang: float = lerpf(1.1, -1.2, s)
-			var notch := 1.0 - 0.36 * exp(-pow((s - 0.47) / 0.12, 2.0))
-			var lobe := 0.95 + 0.18 * sin(PI * s)
-			var L := 1.08 * notch * lobe
-			var r: float = t * L
-			var px := -cos(ang) * r * 0.95
-			var py := sin(ang) * r * 0.9 - 0.16 * t * t
-			var by := lerpf(0.06, -0.06, s)
-			var spl: float = side * (0.14 + 0.36 * t) * r
-			var pz: float = spl * 0.9 + 0.05 * t * t * sin(s * PI * 7.0 + side)
-			return Vector3(px + tb.x + 0.03, py + by - 0.01, pz)
-		var tail_uv2 := func(s: float, t: float): return Vector2(t, ph + s * 2.0)
-		fins.grid(30, 18, tail_f, uvst, tail_uv2, white)
-	# Dorsal: tall swept sail.
+	var tq := _prof(o, 0.97)
+	for layer in [1.0, 0.0]:
+		for side in [-1.0, 1.0]:
+			var TL: float = 1.22 if layer == 0.0 else 1.0
+			var sp: float = 1.0 if layer == 0.0 else 0.55
+			var ph: float = side * 1.3 + layer * 2.1
+			var tail_f := func(s: float, t: float):
+				var ang: float = lerpf(0.98, -1.12, s)
+				# Two lobes per side, split by a notch in the middle.
+				var notch := 1.0 - 0.4 * exp(-pow((s - 0.5) / 0.11, 2.0))
+				var lobe := 0.8 + 0.24 * sin(PI * s)
+				var L: float = TL * notch * lobe
+				var r: float = t * L
+				var px := -cos(ang) * r
+				var py := sin(ang) * r * 0.82 - 0.2 * t * t * TL
+				var by: float = lerpf(tq.top * 0.85 + 0.01, tq.bot * 0.85 + 0.005, s)
+				var pz: float = side * (0.08 + 0.3 * t) * r * sp
+				pz += side * 0.03 * pow(t, 1.5) * sin(s * PI * 5.0 + side + layer)
+				return Vector3(px + tq.x + 0.02, py + by, pz)
+			var tail_uv2 := func(s: float, t: float): return Vector2(t, ph + s * 0.6)
+			fins.grid(36, 26, tail_f, uvst, tail_uv2, _fin_col(0, side, layer))
+	# Dorsal: a tall sail.
 	var dorsal_f := func(s: float, t: float):
-		var b := _prof(o, lerpf(0.28, 0.7, s))
-		var L := 0.7 * _bell(s, 0.2) + 0.02
+		var b := _prof(o, lerpf(0.27, 0.72, s))
+		var L := 0.6 * _bell(s, 0.16) + 0.02
 		var r: float = t * L
-		return Vector3(b.x - r * 0.62 - 0.04 * t, b.top - 0.015 + r * 0.82, 0.015 * sin(t * 3.0))
-	var dorsal_uv2 := func(s: float, t: float): return Vector2(t * 0.7, 0.5 + s)
-	fins.grid(24, 14, dorsal_f, uvst, dorsal_uv2, white)
+		return Vector3(b.x - r * 0.5 - 0.06 * t * t, b.top - 0.012 + r * 0.86, 0.012 * sin(t * 3.0))
+	var dorsal_uv2 := func(s: float, t: float): return Vector2(t, 0.5 + s)
+	fins.grid(28, 18, dorsal_f, uvst, dorsal_uv2, _fin_col(1, 1.0, 0.0))
 	for side in [-1.0, 1.0]:
 		# Anal pair.
 		var anal_f := func(s: float, t: float):
-			var b := _prof(o, lerpf(0.7, 0.86, s))
-			var L := 0.44 * _bell(s, 0.3) + 0.02
+			var b := _prof(o, lerpf(0.72, 0.88, s))
+			var L := 0.38 * _bell(s, 0.3) + 0.02
 			var r: float = t * L
-			return Vector3(b.x - r * 0.62, b.bot + 0.012 - r * 0.78, side * (0.02 + r * 0.28))
+			return Vector3(b.x - r * 0.62, b.bot + 0.012 - r * 0.78, side * (0.02 + r * 0.3))
 		var anal_uv2 := func(s: float, t: float): return Vector2(t, 1.7 + side + s)
-		fins.grid(12, 12, anal_f, uvst, anal_uv2, white)
+		fins.grid(14, 14, anal_f, uvst, anal_uv2, _fin_col(2, side, 0.0))
 		# Pelvic pair.
 		var pelvic_f := func(s: float, t: float):
 			var b := _prof(o, lerpf(0.44, 0.53, s))
-			var L := 0.36 * _bell(s, 0.25) + 0.02
+			var L := 0.32 * _bell(s, 0.25) + 0.02
 			var r: float = t * L
-			return Vector3(b.x - r * 0.55, b.bot + 0.04 - r * 0.8, side * (b.wid * 0.42 + r * 0.38))
+			return Vector3(b.x - r * 0.55, b.bot + 0.04 - r * 0.8, side * (b.wid * 0.4 + r * 0.38))
 		var pelvic_uv2 := func(s: float, t: float): return Vector2(t, 2.4 + side + s)
-		fins.grid(10, 12, pelvic_f, uvst, pelvic_uv2, white)
-		# Pectoral pair.
+		fins.grid(12, 14, pelvic_f, uvst, pelvic_uv2, _fin_col(3, side, 0.0))
+		# Pectoral pair, low behind the gill.
 		var pect_f := func(s: float, t: float):
-			var b := _prof(o, lerpf(0.22, 0.29, s))
-			var L := 0.26 * _bell(s, 0.3) + 0.02
+			var b0 := _surf(o, lerpf(0.21, 0.27, s), -0.55, side)
+			var L := 0.25 * _bell(s, 0.3) + 0.02
 			var r: float = t * L
-			return Vector3(b.x - r * 0.68, b.bot * 0.45 - r * 0.42, side * (b.wid * 0.86 + r * 0.6))
-		var pect_uv2 := func(s: float, t: float): return Vector2(t * 1.2, 3.1 + side + s)
-		fins.grid(10, 10, pect_f, uvst, pect_uv2, white)
+			return b0 + Vector3(-r * 0.7, -r * 0.4, side * (-0.005 + r * 0.55))
+		var pect_uv2 := func(s: float, t: float): return Vector2(t, 3.1 + side + s)
+		fins.grid(12, 12, pect_f, uvst, pect_uv2, _fin_col(4, side, 0.0))
 
-	# ---------------- eyes
+	# ---------------- eyes (vertex alpha 0 marks the wet highlight)
 	var eyes := Surf.new()
-	var ep2 := _prof(o, 0.17)
 	for side in [-1.0, 1.0]:
 		if look.tele:
-			var eg := Vector3(ep2.x, 0.05, side * ep2.wid * 0.62)
-			_sphere(eyes, eg + Vector3(0.015, 0.004, side * 0.15), Vector3(0.072, 0.072, 0.055),
-				Vector3(0.15, 0.05, side).normalized(), 18, 24, Color(0.08, 0.08, 0.1), 0.72)
+			var eg := _surf(o, eye_u + 0.02, 0.25, side)
+			var ec := eg + Vector3(0.015, 0.004, side * 0.14)
+			var ax := Vector3(0.15, 0.05, side).normalized()
+			_sphere(eyes, ec, Vector3(0.066, 0.066, 0.05), ax, 18, 24, Color(0.08, 0.08, 0.1), 0.72, Color(0.36, 0.3, 0.2))
+			_sphere(eyes, ec + Vector3(0.022, 0.03, side * 0.04), Vector3(0.011, 0.009, 0.006), Vector3.ZERO, 6, 8, Color(1, 1, 1, 0))
 		else:
-			_sphere(eyes, Vector3(ep2.x + 0.01, 0.04, side * (ep2.wid * 0.93)), Vector3(0.05, 0.05, 0.034),
-				Vector3(0.3, 0.1, side).normalized(), 18, 24)
+			var es := _surf(o, eye_u, 0.3, side)
+			var ec2 := es + Vector3(0.0, 0.0, -side * 0.012)
+			var ax2 := Vector3(0.25, 0.08, side).normalized()
+			_sphere(eyes, ec2, Vector3(0.037, 0.037, 0.024), ax2, 18, 24, Color(0.9, 0.86, 0.82), 0.83, Color(0.92, 0.7, 0.28))
+			_sphere(eyes, ec2 + Vector3(0.009, 0.012, side * 0.02), Vector3(0.0065, 0.0055, 0.004), Vector3.ZERO, 6, 8, Color(1, 1, 1, 0))
 
-	# Mouth: a small soft lip at the tip of the snout.
+	# Mouth: a small rounded lip on the blunt front.
 	var nose := _prof(o, 0.0)
-	var lip: Color = Color(0.1, 0.09, 0.11) if look.dark > 0.5 else (look.base as Color).lerp(Color(0.95, 0.62, 0.6), 0.45)
-	_sphere(eyes, Vector3(nose.x - 0.012, -0.04, 0.0), Vector3(0.024, 0.018, 0.03), Vector3.ZERO, 8, 12, lip)
+	var lip: Color = Color(0.1, 0.09, 0.11) if look.dark > 0.5 else (look.base as Color).lerp(Color(0.96, 0.66, 0.66), 0.4)
+	_sphere(eyes, Vector3(nose.x - 0.006, -0.03, 0.0), Vector3(0.016, 0.014, 0.026), Vector3.ZERO, 8, 12, lip)
+	var slit: Color = Color(0.02, 0.02, 0.03) if look.dark > 0.5 else Color(0.45, 0.25, 0.3)
+	_sphere(eyes, Vector3(nose.x + 0.006, -0.031, 0.0), Vector3(0.006, 0.003, 0.016), Vector3.ZERO, 6, 8, slit)
 
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, body.to_arrays())
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, fins.to_arrays())
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, eyes.to_arrays())
-	mesh.custom_aabb = AABB(Vector3(-1.8, -1.2, -1.0), Vector3(2.4, 2.4, 2.0))
+	mesh.custom_aabb = AABB(Vector3(-2.0, -1.3, -1.1), Vector3(2.6, 2.6, 2.2))
 	return mesh
 
 
 ## Adds an ellipsoid using the same parameterisation (and so winding) as the body.
-## When pupil_axis is non-zero the vertex colours paint a fish eye looking along it.
-static func _sphere(sf: Surf, c: Vector3, r: Vector3, pupil_axis: Vector3, ni: int, nj: int, sclera := Color(0.8, 0.78, 0.82), pupil_t := 0.8) -> void:
+## When pupil_axis is non-zero the vertex colours paint a fish eye looking along it:
+## black pupil, a gold iris ring, then the sclera colour.
+static func _sphere(sf: Surf, c: Vector3, r: Vector3, pupil_axis: Vector3, ni: int, nj: int, sclera := Color(0.8, 0.78, 0.82), pupil_t := 0.8, iris := Color(0.85, 0.62, 0.24)) -> void:
 	var pos_f := func(s: float, t: float):
 		var th: float = s * PI
 		var a: float = t * TAU
@@ -469,10 +511,12 @@ static func _sphere(sf: Surf, c: Vector3, r: Vector3, pupil_axis: Vector3, ni: i
 		var d := p.dot(pupil_axis)
 		if d > pupil_t:
 			return Color(0.01, 0.01, 0.015)
-		if d > pupil_t - 0.14:
-			var k := (d - (pupil_t - 0.14)) / 0.14
-			return Color(0.8, 0.58, 0.22).lerp(Color(0.3, 0.17, 0.05), k)
-		if d > pupil_t - 0.22:
-			return Color(0.25, 0.2, 0.16).lerp(sclera, 0.3)
+		var ring := pupil_t - 0.3
+		if d > ring:
+			var k := (d - ring) / 0.3
+			# Bright gold near the pupil fading to a darker rim.
+			return iris.darkened(0.55).lerp(iris.lightened(0.15), pow(k, 0.7))
+		if d > ring - 0.12:
+			return iris.darkened(0.7).lerp(sclera, (ring - d) / 0.12)
 		return sclera
 	sf.grid(ni, nj, pos_f, uv_f, uv2_f, col_f, true)

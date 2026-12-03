@@ -1,5 +1,7 @@
-// Translucent ryukin fins: procedural branching rays, feathered edges,
-// flutter + the body's swim wave in vertex(), visible from both sides.
+// Translucent ryukin fins: billowy layered veils with fine soft rays.
+// vertex(): the body's swim wave, a travelling wave down the length of each
+// fin, a secondary flutter, ripples running across the width (folds) and
+// curling edges; pectorals paddle. COLOR encodes (type/4, side, layer).
 // Compatibility (GLES3 / WebGL2) safe.
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, diffuse_lambert_wrap, specular_schlick_ggx;
@@ -8,15 +10,18 @@ uniform vec3 fin_color : source_color = vec3(0.98, 0.97, 1.0);
 uniform vec3 tint_color : source_color = vec3(0.86, 0.84, 0.98);
 uniform float tint_amount = 0.25;
 uniform float opacity = 0.62;
-uniform float ray_count = 16.0;
 uniform float is_dark = 0.0;
+uniform float seed = 0.0;
 
 uniform float swim_phase = 0.0;
 uniform float swim_amp = 0.08;
 uniform float turn = 0.0;
 uniform float flutter = 1.0;
+uniform float fin_time = 0.0;
 
-varying float fw;
+varying float fold;
+varying float ftype;
+varying float flayer;
 
 vec3 swim(vec3 p) {
 	float bx = 0.08 - p.x;
@@ -28,11 +33,50 @@ vec3 swim(vec3 p) {
 
 void vertex() {
 	vec3 p = swim(VERTEX);
-	fw = UV2.x;
-	float ph = UV2.y;
-	float fl = pow(clamp(fw, 0.0, 1.0), 1.4) * flutter;
-	p.z += fl * (sin(TIME * 2.6 + VERTEX.x * 5.0 + ph) * 0.08 + sin(TIME * 4.1 + VERTEX.y * 6.0 + ph) * 0.035);
-	p.y += fl * sin(TIME * 1.9 + VERTEX.x * 3.0 + ph) * 0.03;
+	float s = UV.x;
+	float t = UV.y;
+	float ph = UV2.y + seed;
+	float ty = floor(COLOR.r * 4.0 + 0.5);
+	float side = COLOR.g * 2.0 - 1.0;
+	float ft = fin_time;
+	float amp = 0.75 + 0.3 * flutter;
+	float fo = 0.0;
+	if (ty < 0.5) {
+		// Tail: long travelling wave + flutter + width ripples + curling edges.
+		float tw = pow(t, 1.3);
+		p.z += amp * tw * 0.12 * sin(ft * 2.2 - t * 4.2 + s * 1.3 + ph);
+		p.y += amp * tw * 0.04 * sin(ft * 1.6 - t * 3.0 + ph * 0.7);
+		p.z += amp * t * t * 0.028 * sin(ft * 5.1 - t * 9.0 + s * 13.0 + ph * 1.3);
+		float w = sin(s * 18.85 - ft * 1.4 + t * 2.0 + ph);
+		p.z += side * pow(t, 1.5) * 0.045 * w;
+		float e = pow(abs(s - 0.5) * 2.0, 4.0);
+		p.z += side * e * t * t * 0.09 * (0.75 + 0.25 * sin(ft * 1.2 + ph));
+		p.x += t * t * 0.03 * sin(ft * 1.9 - t * 3.0 + ph);
+		fo = w * t;
+	} else if (ty < 1.5) {
+		// Dorsal sail bends and ripples.
+		float tw = pow(t, 1.5);
+		p.z += amp * tw * (0.08 * sin(ft * 1.8 - t * 3.0 - s * 2.0 + ph) + 0.022 * sin(ft * 4.4 - t * 7.0 + s * 11.0)) - turn * tw * 0.2;
+		p.x -= tw * 0.03 * (1.0 + sin(ft * 1.3 + ph));
+		float w = sin(s * 15.7 - ft * 1.1 + ph);
+		p.z += tw * 0.02 * w;
+		fo = w * t;
+	} else if (ty < 3.5) {
+		// Anal and pelvic fins sway.
+		float tw = pow(t, 1.3);
+		p.z += amp * tw * (side * 0.05 * sin(ft * 2.6 - t * 3.5 + ph) + 0.02 * sin(ft * 4.8 - t * 6.0 + s * 8.0));
+		fo = sin(s * 12.0 - ft * 1.5) * t;
+	} else {
+		// Pectorals paddle.
+		float a = ft * 3.3 + ph;
+		p.x += t * 0.08 * sin(a);
+		p.z += side * t * 0.07 * (0.5 + 0.5 * cos(a));
+		p.y += t * 0.025 * sin(a + 1.0);
+		fo = sin(a) * t * 0.6;
+	}
+	fold = fo;
+	ftype = ty;
+	flayer = COLOR.b;
 	VERTEX = p;
 }
 
@@ -46,33 +90,39 @@ float ray_line(float x, float width) {
 void fragment() {
 	float s = UV.x;
 	float t = UV.y;
-	// Rays fan out from the base and fork beyond the middle.
-	float wob = sin(t * 9.0 + s * 21.0) * 0.06;
-	float r1 = ray_line(s * ray_count + wob + 0.5, 0.10);
-	float r2 = ray_line(s * ray_count * 2.0 + wob * 2.0, 0.08) * smoothstep(0.5, 0.7, t);
-	float rays = max(r1, r2 * 0.7);
-	rays *= 1.0 - smoothstep(0.25, 0.6, fwidth(s * ray_count * 2.0));
+	float rc = ftype < 0.5 ? 30.0 : (ftype < 1.5 ? 20.0 : 11.0);
+	// Fine soft rays fanning out from the base, forking past the middle.
+	float wob = sin(t * 7.0 + s * 19.0) * 0.05;
+	float r1 = ray_line(s * rc + wob + 0.5, 0.09);
+	float r2 = ray_line(s * rc * 2.0 + wob * 2.0, 0.06) * smoothstep(0.45, 0.7, t);
+	float rays = max(r1, r2 * 0.6);
+	rays *= 1.0 - smoothstep(0.4, 0.9, fwidth(s * rc * 2.0));
+	rays *= smoothstep(0.98, 0.5, t);
 
-	// Ragged, feathered tip.
-	float cell = floor(s * ray_count * 2.0);
-	float tip = 0.88 + 0.05 * hash(cell) + 0.03 * sin(s * 23.0);
-	float edge = 1.0 - smoothstep(tip - 0.3, tip, t);
-	edge *= smoothstep(0.0, 0.035, s) * smoothstep(1.0, 0.965, s);
-	float root = mix(1.0, 0.55, smoothstep(0.0, 0.7, t));
+	// Ragged, feathered tip and soft side edges.
+	float cell = floor(s * rc * 2.0);
+	float tip = 0.9 + 0.05 * hash(cell + seed) + 0.03 * sin(s * 23.0);
+	float edge = 1.0 - smoothstep(tip - 0.22, tip, t);
+	edge *= smoothstep(0.0, 0.05, s) * smoothstep(1.0, 0.95, s);
+	float root = mix(1.0, 0.5, smoothstep(0.0, 0.8, t));
 
-	float a = opacity * root * (0.7 + 0.3 * rays) * edge;
-	a = mix(a, a * 1.15, is_dark);
+	float lay = mix(1.0, 0.55, flayer);
+	float a = opacity * root * (0.8 + 0.2 * rays) * edge * lay;
+	a *= 1.0 + 0.45 * max(fold, 0.0);
+	a = mix(a, a * 1.12, is_dark);
 
 	vec3 col = mix(fin_color, tint_color, tint_amount * smoothstep(0.2, 0.9, t));
-	col *= 0.92 + 0.16 * rays * (1.0 - is_dark * 0.7);
+	col *= 0.9 + 0.22 * rays * (1.0 - is_dark * 0.6);
+	col *= 1.0 + 0.28 * fold * (1.0 - is_dark * 0.5);
 	float ndv = abs(dot(NORMAL, VIEW));
 	float fres = pow(1.0 - ndv, 2.0);
-	vec3 irid = 0.5 + 0.5 * cos(6.2831 * (fres + t * 0.6 + vec3(0.0, 0.33, 0.67)));
+	vec3 pearl = mix(vec3(1.0, 0.86, 0.9), vec3(0.82, 0.9, 1.0), 0.5 + 0.5 * sin(t * 5.0 + s * 3.0 + fold));
 
 	ALBEDO = col;
-	ALPHA = clamp(a + fres * 0.12 * edge, 0.0, 1.0);
-	ROUGHNESS = 0.45;
-	SPECULAR = 0.35;
+	ALPHA = clamp(a + fres * 0.1 * edge * lay, 0.0, 1.0);
+	ROUGHNESS = 0.5;
+	SPECULAR = 0.3;
 	BACKLIGHT = col * mix(0.6, 0.15, is_dark);
-	EMISSION = col * mix(0.22, 0.03, is_dark) + irid * fres * 0.08 * edge + vec3(0.9, 0.92, 1.0) * rays * 0.04 * (1.0 - is_dark);
+	EMISSION = col * mix(0.2, 0.03, is_dark) + pearl * fres * 0.1 * edge * (1.0 - is_dark * 0.6)
+		+ vec3(0.9, 0.92, 1.0) * rays * 0.07 * (1.0 - is_dark);
 }
