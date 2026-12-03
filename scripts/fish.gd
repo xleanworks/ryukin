@@ -77,6 +77,13 @@ var push := Vector3.ZERO
 var seed_f := 0.0
 var bend := 0.0
 var fin_time := 0.0
+# --- reactions to the water ---
+var flee_t := 0.0        # darting away from a sharp tap
+var flee_dir := Vector3.ZERO
+var calm_t := 0.0        # settling down after a fright
+var curious_t := 0.0     # drifting over to look at gentle ripples
+var curious_pos := Vector3.ZERO
+var flow_local := Vector3.ZERO
 
 
 func setup(p_variant: int, p_size: float, start: Vector3) -> void:
@@ -145,12 +152,25 @@ func step(dt: float, world) -> void:
 	var turn_speed := 1.9
 	var food = world.nearest_food(mouth_position())
 	var mouth := mouth_position()
+	var top_free := false
 	if chew > 0.0:
 		chew -= dt
-	if food != null:
+	if calm_t > 0.0:
+		calm_t -= dt
+	if flee_t > 0.0:
+		# Startled: a fast dart away from the tap, then glide and calm down.
+		flee_t -= dt
+		tgt = position + flee_dir * 2.0
+		spd = 2.4 * size * (0.4 + 0.6 * flee_t / 0.9)
+		turn_speed = 7.0
+		if flee_t <= 0.0:
+			calm_t = 2.5
+	elif food != null and calm_t <= 0.0:
 		tgt = food.node.position
 		spd = 0.95 * size
 		turn_speed = 2.8
+		# Floating food: allowed to come right up and gulp it at the surface.
+		top_free = tgt.y > world.top_limit(false) - 0.2
 		if mouth.distance_to(tgt) < 0.13 * size + 0.03:
 			world.eat_food(food, self)
 			chew = 1.2
@@ -160,12 +180,21 @@ func step(dt: float, world) -> void:
 		var d := position.distance_to(tgt)
 		spd = 0.12 if d < 0.45 * size else 0.85 * size
 		turn_speed = 2.6
+	elif curious_t > 0.0 and calm_t <= 0.0:
+		# Gentle ripples: amble over, slowly, and hover nearby.
+		curious_t -= dt
+		tgt = curious_pos
+		var dc := position.distance_to(tgt)
+		spd = 0.1 if dc < 0.6 * size else 0.5 * size
+		turn_speed = 2.0
 	else:
 		wander_t -= dt
 		if wander_t <= 0.0 or position.distance_to(wander_target) < 0.45 * size:
 			_pick_wander(world)
 		tgt = wander_target
 		spd = (0.26 + 0.1 * sin(phase * 0.11 + seed_f)) * size
+		if calm_t > 0.0:
+			spd *= 0.6
 
 	# Separation from the other fish.
 	for o in world.fish:
@@ -182,7 +211,7 @@ func step(dt: float, world) -> void:
 	var to := tgt - position
 	# Look ahead; if the nose would leave the tank, steer back toward the middle.
 	var ahead := position + heading() * 0.75 * size
-	if not world.inside(ahead, 0.0):
+	if flee_t <= 0.0 and not world.inside(ahead, 0.0, top_free):
 		var c: Vector3 = world.tank_center()
 		to = c - position
 		to.y *= 0.35
@@ -202,10 +231,19 @@ func step(dt: float, world) -> void:
 
 	var dist_t := to.length()
 	var target_speed := minf(spd, dist_t * 1.6 + 0.04)
-	speed = lerpf(speed, target_speed, minf(1.0, dt * 1.8))
-	position += heading() * speed * dt + push
+	if flee_t > 0.0:
+		target_speed = spd
+	speed = lerpf(speed, target_speed, minf(1.0, dt * (6.0 if flee_t > 0.0 else 1.8)))
+	# The current carries the fish a little too.
+	var fl: Vector3 = world.flow_at(position)
+	position += heading() * speed * dt + push + fl * dt * 0.35
 
-	position = world.clamp_inside(position, 0.0)
+	position = world.clamp_inside(position, 0.0, top_free, size)
+	# Fins trail in the water moving past them: current minus own motion.
+	var rel := fl * 6.0 - heading() * speed * 0.25
+	var fl_local: Vector3 = basis.inverse() * rel
+	flow_local = flow_local.lerp(fl_local.limit_length(0.4), minf(1.0, dt * 3.0))
+	fin_mat.set_shader_parameter("flow", flow_local)
 
 	roll = lerpf(roll, clampf(-turn_rate * 0.32, -0.6, 0.6), minf(1.0, dt * 3.0))
 	bend = lerpf(bend, clampf(turn_rate * 0.32, -0.55, 0.55), minf(1.0, dt * 4.0))
@@ -238,8 +276,31 @@ func _pick_wander(world) -> void:
 
 
 func go_to_finger(p: Vector3) -> void:
+	if flee_t > 0.0:
+		return
 	finger_pos = p
 	finger_t = 4.0
+
+
+## A sharp tap right next to the fish: dart away from it.
+func startle(from: Vector3) -> void:
+	var d := position - from
+	d.y *= 0.4
+	d.z *= 0.5
+	if d.length() < 0.05:
+		d = Vector3(randf_range(-1, 1), 0, 0)
+	flee_dir = d.normalized()
+	flee_t = 0.9
+	finger_t = 0.0
+	curious_t = 0.0
+
+
+## Gentle ripples: come and have a look.
+func curious(p: Vector3) -> void:
+	if flee_t > 0.0 or finger_t > 0.0:
+		return
+	curious_pos = p + Vector3(randf_range(-0.3, 0.3), randf_range(-0.2, 0.1), randf_range(-0.2, 0.2))
+	curious_t = 3.0
 
 
 func _apply_transform() -> void:

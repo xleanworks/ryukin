@@ -14,13 +14,15 @@ uniform float iridescence = 0.8;
 uniform float roughness_v = 0.32;
 uniform float is_dark = 0.0;
 uniform vec3 pattern_seed = vec3(0.0);
-uniform float caustic_strength = 0.35;
+uniform float caustic_strength = 1.0;
 uniform float gill_pink = 0.3;
 uniform float nacre = 0.5;
 
 uniform float swim_phase = 0.0;
 uniform float swim_amp = 0.08;
 uniform float turn = 0.0;
+
+#include "res://shaders/water_common.gdshaderinc"
 
 varying vec3 obj_pos;
 varying vec3 world_pos;
@@ -44,22 +46,6 @@ float vnoise(vec3 x) {
 
 float fbm(vec3 p) {
 	return 0.55 * vnoise(p) + 0.3 * vnoise(p * 2.03) + 0.15 * vnoise(p * 4.1);
-}
-
-// Classic tileable water caustic.
-float caustic(vec2 uv, float t) {
-	vec2 p = mod(uv * 6.2831, 6.2831) - 250.0;
-	vec2 i = p;
-	float c = 1.0;
-	float inten = 0.005;
-	for (int n = 0; n < 4; n++) {
-		float tt = t * (1.0 - (3.5 / float(n + 1)));
-		i = p + vec2(cos(tt - i.x) + sin(tt + i.y), sin(tt - i.y) + cos(tt + i.x));
-		c += 1.0 / length(vec2(p.x / (sin(i.x + tt) / inten), p.y / (cos(i.y + tt) / inten)));
-	}
-	c /= 4.0;
-	c = 1.17 - pow(c, 1.4);
-	return clamp(pow(abs(c), 8.0), 0.0, 1.5);
 }
 
 vec3 swim(vec3 p) {
@@ -180,10 +166,17 @@ void fragment() {
 	vec3 pearl = mix(vec3(1.0, 0.84, 0.88), vec3(0.8, 0.9, 1.0), 0.5 + 0.5 * cos(6.2831 * pp));
 	vec3 irid = 0.5 + 0.5 * cos(6.2831 * (fres * 1.3 + u * 0.7 + vec3(0.0, 0.33, 0.67)));
 
-	float cau = caustic(world_pos.xz * 0.55 + vec2(world_pos.y * 0.1), TIME * 0.35);
-	float cau_mask = smoothstep(-0.3, 0.8, world_nrm.y);
+	// Caustics projected from the simulated surface straight down onto the body:
+	// they hit the back and upper flanks, not the belly.
+	float cau = water_caustic(world_pos, 1.6);
+	float cau_mask = smoothstep(-0.65, 0.45, dot(world_nrm, -normalize(SUN_DIR)));
+	cau = cau * cau * 1.6 + cau * 0.4;
+	// Depth absorption and in-scattering: deeper / farther fish are bluer and dimmer.
+	float vdist = max(1.2 - world_pos.z, 0.0);
+	vec3 tr = water_transmit(world_pos, vdist);
+	float fogk = water_fog_amount(world_pos, vdist);
 
-	ALBEDO = col;
+	ALBEDO = col * tr;
 	ROUGHNESS = roughness_v;
 	SPECULAR = 0.55;
 	METALLIC = 0.0;
@@ -195,8 +188,8 @@ void fragment() {
 	float thin = pow(1.0 - ndv, 1.6) * 0.6 + smoothstep(0.78, 1.0, u) * 0.4;
 	em += col * vec3(1.0, 0.86, 0.82) * thin * 0.22 * (1.0 - is_dark * 0.8);
 	em += mix(vec3(1.0, 0.97, 0.94), pearl, 0.5) * (glint * 0.7 + glint2 * 0.3) * mix(1.0, 0.4, is_dark);
-	em += vec3(1.0, 0.98, 0.95) * cau * cau_mask * caustic_strength * mix(0.45, 0.22, is_dark);
-	EMISSION = em;
+	em += caustic_tint.rgb * cau * cau_mask * caustic_strength * caustic_tint.a * mix(0.6, 0.35, is_dark);
+	EMISSION = em * tr + water_fog.rgb * fogk * 0.6;
 	RIM = 0.35;
 	RIM_TINT = 0.6;
 }

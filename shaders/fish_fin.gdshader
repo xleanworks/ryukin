@@ -18,6 +18,12 @@ uniform float swim_amp = 0.08;
 uniform float turn = 0.0;
 uniform float flutter = 1.0;
 uniform float fin_time = 0.0;
+// Water current at the fish, in the fish's local frame (from main.gd flow_at()).
+uniform vec3 flow = vec3(0.0);
+
+#include "res://shaders/water_common.gdshaderinc"
+
+varying vec3 wpos;
 
 varying float fold;
 varying float ftype;
@@ -74,10 +80,14 @@ void vertex() {
 		p.y += t * 0.025 * sin(a + 1.0);
 		fo = sin(a) * t * 0.6;
 	}
+	// The current pushes the soft outer parts of every fin downstream.
+	float give = ty < 0.5 ? 1.0 : (ty > 3.5 ? 0.35 : 0.6);
+	p += flow * pow(t, 1.6) * 0.9 * give;
 	fold = fo;
 	ftype = ty;
 	flayer = COLOR.b;
 	VERTEX = p;
+	wpos = (MODEL_MATRIX * vec4(p, 1.0)).xyz;
 }
 
 float hash(float x) { return fract(sin(x * 91.17) * 43758.5453); }
@@ -118,11 +128,18 @@ void fragment() {
 	float fres = pow(1.0 - ndv, 2.0);
 	vec3 pearl = mix(vec3(1.0, 0.86, 0.9), vec3(0.82, 0.9, 1.0), 0.5 + 0.5 * sin(t * 5.0 + s * 3.0 + fold));
 
-	ALBEDO = col;
+	float cau = water_caustic(wpos, 1.6);
+	float vdist = max(1.2 - wpos.z, 0.0);
+	vec3 tr = water_transmit(wpos, vdist);
+	float fogk = water_fog_amount(wpos, vdist);
+	ALBEDO = col * tr;
 	ALPHA = clamp(a + fres * 0.1 * edge * lay, 0.0, 1.0);
 	ROUGHNESS = 0.5;
 	SPECULAR = 0.3;
 	BACKLIGHT = col * mix(0.6, 0.15, is_dark);
-	EMISSION = col * mix(0.2, 0.03, is_dark) + pearl * fres * 0.1 * edge * (1.0 - is_dark * 0.6)
+	vec3 em = col * mix(0.2, 0.03, is_dark) + pearl * fres * 0.1 * edge * (1.0 - is_dark * 0.6)
 		+ vec3(0.9, 0.92, 1.0) * rays * 0.07 * (1.0 - is_dark);
+	// Thin fins glow where the caustic web crosses them.
+	em += caustic_tint.rgb * cau * 0.22 * caustic_tint.a * mix(1.0, 0.6, is_dark);
+	EMISSION = em * tr + water_fog.rgb * fogk * 0.6;
 }

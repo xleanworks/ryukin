@@ -2,7 +2,9 @@ extends SceneTree
 ## Screenshot helper (not part of the game).
 ##   godot --path . --rendering-driver opengl3 --script res://tools/capture.gd -- \
 ##       --out=/tmp/shot.png --wait=3.0 --scenario=default
-## Scenarios: default, feed, closeup_white, closeup_black, settings, many, night
+## Scenarios: default, calm, feed, ripple, rain, below, night, night_ripple,
+##            startle, settings, many, closeup_white, closeup_black, closeup_calico,
+##            closeup_ripple
 
 var t := 0.0
 var frames := 0
@@ -52,11 +54,39 @@ func _process(delta: float) -> bool:
 		"night":
 			if _once("night"):
 				main.apply_water(4)
-		"ripple":
-			if t > 1.0 and t < 2.6:
-				main.drag_at(Vector2(vs.x * (0.3 + (t - 1.0) * 0.25), vs.y * 0.55), Vector2(10, 0))
-		"closeup_white", "closeup_black", "closeup_calico":
-			var idx := 0 if scenario == "closeup_white" else (1 if scenario == "closeup_black" else 2)
+		"ripple", "night_ripple":
+			if scenario == "night_ripple" and _once("night"):
+				main.apply_water(4)
+			# A fast drag across the tank, then a couple of taps.
+			if t > wait - 1.8 and t < wait - 0.9:
+				var k := (t - (wait - 1.8)) / 0.9
+				main.drag_at(Vector2(vs.x * (0.15 + k * 0.7), vs.y * 0.45), Vector2(45, -8))
+			if t > wait - 1.2 and _once("tap1"):
+				main.tap(Vector2(vs.x * 0.3, vs.y * 0.7))
+			if t > wait - 0.7 and _once("tap2"):
+				main.tap(Vector2(vs.x * 0.72, vs.y * 0.3))
+		"rain":
+			# Many splashes everywhere: shows caustic rings sweeping the tank.
+			if frames % 6 == 0 and t < wait - 0.2:
+				main.splash_surface(randf_range(-1.6, 1.6), randf_range(-1.4, 1.0), 0.06, -0.4)
+		"below":
+			# Camera low in the tank looking up at the underside of the surface.
+			# Fish keep out of the way so the underside is visible.
+			for f in main.fish:
+				f.visible = false
+			main.camera.position = Vector3(0.1, 1.25, 0.95)
+			main.camera.look_at(Vector3(0.0, 2.6, -1.2), Vector3.UP)
+			if t > wait - 1.6 and t < wait - 0.6 and frames % 8 == 0:
+				main.splash_surface(randf_range(-1.0, 1.0), randf_range(-0.6, 1.0), 0.05, -0.2)
+		"startle":
+			if t > wait - 0.5 and _once("tap") and main.fish.size() > 0:
+				var f = main.fish[0]
+				main.tap(main.camera.unproject_position(f.position))
+		"closeup_white", "closeup_black", "closeup_calico", "closeup_ripple":
+			var idx := 0 if scenario in ["closeup_white", "closeup_ripple"] else (1 if scenario == "closeup_black" else 2)
+			if scenario == "closeup_ripple" and frames % 5 == 0 and idx < main.fish.size():
+				var fp0: Vector3 = main.fish[idx].position
+				main.splash_surface(fp0.x + randf_range(-0.8, 0.8), randf_range(-0.8, 0.6), 0.06, -0.45)
 			if idx < main.fish.size():
 				var f = main.fish[idx]
 				var fp: Vector3 = f.position

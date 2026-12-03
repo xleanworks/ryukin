@@ -6,6 +6,28 @@ uniform float kind = 0.0;
 uniform vec3 petal_base : source_color = vec3(0.94, 0.55, 0.7);
 uniform vec3 petal_tip : source_color = vec3(1.0, 0.95, 0.97);
 uniform float opacity = 0.95;
+uniform float floating = 0.0;
+
+#include "res://shaders/water_common.gdshaderinc"
+
+varying vec3 wpos;
+
+// Floating petals ride the simulated heightfield: the whole petal follows the
+// height under its centre and tilts with the local slope. Every petal also
+// catches the caustic light from overhead.
+void vertex() {
+	vec3 w = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	if (floating > 0.5) {
+		vec3 o = MODEL_MATRIX[3].xyz;
+		vec4 s = water_at_lod(o.xz);
+		vec2 rel = w.xz - o.xz;
+		w.y = surf_y - 0.012 + s.z + dot(rel, s.xy);
+		// Lean a little more on steep slopes so the tilt reads from below.
+		w.y += dot(rel, s.xy) * 0.6;
+		VERTEX = (inverse(MODEL_MATRIX) * vec4(w, 1.0)).xyz;
+	}
+	wpos = w;
+}
 
 // One petal in a unit frame: base at (0,0), tip toward +y at ~1.
 float petal_mask(vec2 p) {
@@ -56,9 +78,12 @@ void fragment() {
 		col = mix(col, vec3(0.98, 0.78, 0.35), st);
 		a = max(a, st);
 	}
-	ALBEDO = col;
+	float cau = floating > 0.5 ? 0.0 : water_caustic(wpos, 1.0);
+	vec3 tr = water_transmit(wpos, max(1.2 - wpos.z, 0.0));
+	float fogk = water_fog_amount(wpos, max(1.2 - wpos.z, 0.0));
+	ALBEDO = col * tr;
 	ALPHA = a * opacity;
-	EMISSION = col * 0.3;
+	EMISSION = (col * 0.3 + caustic_tint.rgb * cau * 0.25 * caustic_tint.a) * tr + water_fog.rgb * fogk * 0.5;
 	ROUGHNESS = 0.7;
 	BACKLIGHT = col * 0.5;
 }
