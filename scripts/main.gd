@@ -9,7 +9,14 @@ extends Node3D
 ##                  screen-space fluid sim); the view warps like a swirled gel,
 ##                  fish, fins, petals, food, bubbles and motes are carried by
 ##                  it. Near the top it also ripples the surface.
-## Gear (top right) -> add/remove fish, water colour, sakura petals on/off.
+##   tap a fish  -> it flinches, flicks its tail, sparkles and turns to look;
+##                  repeated gentle touches make it familiar: it comes back
+##   press + hold -> fish gather, follow the finger and nibble at it
+## Gear (top right) -> add/remove fish, water colour, sakura petals, sound,
+##                     music, volume, haptics.
+##
+## Sound: scripts/sound.gd (ambient water bed, gentle music, event sounds),
+## started on the first touch because web audio needs a user gesture.
 ##
 ## The water is a GPU heightfield sim (scripts/water_sim.gd). Its decoded
 ## texture drives the surface mesh and optics, caustics on the fish and the
@@ -23,6 +30,7 @@ extends Node3D
 const FishScript := preload("res://scripts/fish.gd")
 const WaterSim := preload("res://scripts/water_sim.gd")
 const FluidSim := preload("res://scripts/fluid_sim.gd")
+const SoundScript := preload("res://scripts/sound.gd")
 const POST_SHADER := preload("res://shaders/fluid_post.gdshader")
 const BG_SHADER := preload("res://shaders/background.gdshader")
 const WATER_SHADER := preload("res://shaders/water_surface.gdshader")
@@ -65,6 +73,14 @@ const WATER_PRESETS := [
 
 class Pellet:
 	var node: MeshInstance3D
+	var delay := 0.0      # staggered drop
+	var air := true       # still falling toward the surface
+	var vy := 0.0
+	var bounces := 0
+	var base_s := 1.0
+	var squash := 0.0
+	var landed := false   # resting on the floor
+	var hop_t := 0.0
 	var vel := 0.0
 	var life := 18.0
 	var ph := 0.0
@@ -98,6 +114,58 @@ class Ring:
 	var mat: ShaderMaterial
 	var t := 0.0
 	var dur := 0.9
+
+
+## Touch feedback drawn in screen space: a soft ring under the finger, a glow
+## while holding, and rings that spread from taps.
+class TouchFx:
+	extends Control
+
+	var down := false
+	var pos := Vector2.ZERO
+	var press_a := 0.0
+	var hold := false
+	var glow := 0.0
+	var t := 0.0
+	var rings: Array = []  # [pos, age, dur, radius, alpha]
+
+	func ring(p: Vector2, radius: float, alpha := 0.8, dur := 0.7) -> void:
+		rings.append([p, 0.0, dur, radius, alpha])
+		if rings.size() > 10:
+			rings.pop_front()
+
+	func _process(dt: float) -> void:
+		t += dt
+		press_a = move_toward(press_a, 1.0 if down else 0.0, dt * (10.0 if down else 4.0))
+		glow = move_toward(glow, 1.0 if (hold and down) else 0.0, dt * (2.5 if hold and down else 3.0))
+		for r in rings:
+			r[1] += dt
+		rings = rings.filter(func(r): return r[1] < r[2])
+		if press_a > 0.0 or glow > 0.0 or not rings.is_empty() or visible_last:
+			queue_redraw()
+		visible_last = press_a > 0.0 or glow > 0.0 or not rings.is_empty()
+
+	var visible_last := false
+
+	func _draw() -> void:
+		if glow > 0.003:
+			# Soft pool of light under the finger (stacked discs = radial falloff).
+			var g := glow * (0.85 + 0.15 * sin(t * 3.0))
+			for i in 7:
+				var k := 1.0 - float(i) / 7.0
+				draw_circle(pos, 150.0 * k, Color(1.0, 0.98, 0.92, 0.045 * g))
+			draw_arc(pos, 92.0 + 6.0 * sin(t * 2.4), 0.0, TAU, 64, Color(1, 1, 1, 0.45 * g), 3.0, true)
+			draw_arc(pos, 128.0 + 8.0 * sin(t * 2.4 + 1.2), 0.0, TAU, 64, Color(1, 1, 1, 0.18 * g), 2.0, true)
+		if press_a > 0.003:
+			draw_arc(pos, 54.0 - 8.0 * press_a, 0.0, TAU, 48, Color(1, 1, 1, 0.5 * press_a), 3.5, true)
+			draw_circle(pos, 30.0 * press_a, Color(1, 1, 1, 0.10 * press_a))
+		for r in rings:
+			var k: float = r[1] / r[2]
+			var e := 1.0 - pow(1.0 - k, 3.0)
+			var rad: float = lerpf(24.0, r[3], e)
+			var a: float = r[4] * (1.0 - k) * (1.0 - k)
+			draw_arc(r[0], rad, 0.0, TAU, 64, Color(1, 1, 1, a), lerpf(6.0, 1.5, k), true)
+			draw_arc(r[0], rad * 0.72, 0.0, TAU, 48, Color(1, 1, 1, a * 0.4), 2.0, true)
 
 
 ## Draws a gear icon on a flat round button.
@@ -153,7 +221,9 @@ var food_mesh: Mesh
 var food_mat: StandardMaterial3D
 var bubble_mesh: Mesh
 var bubble_mat: ShaderMaterial
-var plip: AudioStreamPlayer
+var snd: Node
+var surf_y := SURF_Y
+var touch_fx: TouchFx
 
 var now := 0.0
 var half_w := 1.5
@@ -187,11 +257,22 @@ var last_tap_time := -10.0
 var last_tap_pos := Vector2.ZERO
 var drag_emit_t := 0.0
 var curious_t := 0.0
+var press_t := 0.0        # time of the last press
+var finger_sp := Vector2.ZERO
+var hold_t := 0.0
+var holding := false
+var hold_follow_t := 0.0
+var nibble_buzz_t := 0.0
 
 # settings
 var water_idx := 0
 var petals_on := true
 var start_fish := 3
+var sound_on := true
+var music_on := true
+var volume := 0.8
+var haptics_on := true
+var fed_once := false
 
 # UI
 var ui_root: Control
@@ -200,6 +281,13 @@ var fish_count_label: Label
 var swatches: Array = []
 var petal_toggle: Button
 var hint_label: Label
+var feed_hint: Label
+var settings_open := false
+var settings_tween: Tween
+var sound_toggle: Button
+var music_toggle: Button
+var haptics_toggle: Button
+var volume_slider: HSlider
 
 
 func _ready() -> void:
@@ -437,6 +525,8 @@ func _reset_petal(p: Petal, anywhere: bool) -> void:
 		if not anywhere:
 			sim.splash(x, fz, 0.05, -0.05 if p.kind == 0 else -0.09)
 			add_ripple_event(x, fz, 0.4)
+			if snd:
+				snd.play("tick", screen_of(p.node.position), 0.0, randf_range(0.85, 1.2))
 	else:
 		_set_petal_float(p, false)
 		var y := randf_range(Y_MIN - 0.3, SURF_Y - 0.1)
@@ -471,34 +561,41 @@ func _build_motes() -> void:
 
 
 func _build_sound() -> void:
-	# A tiny synthesized "plip": a short sine chirp with a fast decay.
-	var rate := 22050
-	var n := int(rate * 0.12)
-	var data := PackedByteArray()
-	data.resize(n * 2)
-	var ph := 0.0
-	for i in n:
-		var t := float(i) / rate
-		var f := lerpf(520.0, 1500.0, minf(t / 0.05, 1.0))
-		ph += TAU * f / rate
-		var env_a := (1.0 - exp(-t * 900.0)) * exp(-t * 38.0)
-		var v := int(clampf(sin(ph) * env_a * 0.5, -1.0, 1.0) * 32767.0)
-		data.encode_s16(i * 2, v)
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = rate
-	wav.data = data
-	plip = AudioStreamPlayer.new()
-	plip.stream = wav
-	plip.volume_db = -10.0
-	plip.max_polyphony = 4
-	add_child(plip)
+	snd = SoundScript.new()
+	add_child(snd)
+	snd.sound_on = sound_on
+	snd.music_on = music_on
+	snd.volume = volume
+	snd.apply_settings()
 
 
+## Old name kept for callers: a tap plip.
 func play_plip(pitch: float) -> void:
-	if plip:
-		plip.pitch_scale = pitch * randf_range(0.92, 1.08)
-		plip.play()
+	snd.play("plip", Vector2(-1, -1), -4.0, pitch)
+
+
+## Screen position of a world point (for panning sounds and touch effects).
+func screen_of(p: Vector3) -> Vector2:
+	if camera.is_position_behind(p):
+		return get_viewport().get_visible_rect().size * 0.5
+	return camera.unproject_position(p)
+
+
+## 0 near the surface .. 1 deep in the tank (sounds go through the underwater bus).
+func depth_of(p: Vector3) -> float:
+	return clampf((SURF_Y - 0.7 - p.y) / 2.6, 0.0, 1.0)
+
+
+func sfx(kind: String, p: Vector3, gain_db := 0.0, pitch := 1.0) -> void:
+	snd.play(kind, screen_of(p), gain_db, pitch, depth_of(p))
+
+
+## A light buzz (taps on a fish, feeding). No-op where unsupported (desktop, most web).
+func haptic(ms: int, amp := 0.4) -> void:
+	if not haptics_on:
+		return
+	if OS.has_feature("mobile") or OS.has_feature("web_android") or OS.has_feature("web"):
+		Input.vibrate_handheld(ms, amp)
 
 
 # ------------------------------------------------------------------ flow field
@@ -621,11 +718,11 @@ func eat_food(f, by_fish) -> void:
 	f.dead = true
 	f.node.queue_free()
 	var m: Vector3 = by_fish.mouth_position()
+	sfx("gulp", m, 0.0, 1.15 - 0.25 * (by_fish.size - 0.8) / 0.2)
 	if m.y > SURF_Y - 0.4:
 		# A gulp at the surface: the mouth sucks the water down, then it rebounds.
 		sim.splash(m.x, m.z, 0.06, -0.3)
 		add_ripple_event(m.x, m.z, 0.8)
-		play_plip(0.8)
 		for i in 3:
 			_spawn_bubble(m + Vector3(randf_range(-0.03, 0.03), -0.02 * i, 0), randf_range(0.01, 0.018))
 	else:
@@ -644,51 +741,130 @@ func screen_to_world(sp: Vector2, plane_z: float = 0.0) -> Vector3:
 	return o + d * t
 
 
+## Web audio needs a user gesture: start the sound on the very first touch
+## (including touches that land on the UI).
+func _input(e: InputEvent) -> void:
+	if snd and not snd.started:
+		if (e is InputEventMouseButton and e.pressed) or (e is InputEventScreenTouch and e.pressed) \
+				or (e is InputEventKey and e.pressed):
+			snd.start()
+
+
 func _unhandled_input(e: InputEvent) -> void:
 	if e is InputEventMouseButton and e.button_index == MOUSE_BUTTON_LEFT:
 		if e.pressed:
-			is_down = true
-			dragging = false
-			press_pos = e.position
-			if settings_panel.visible:
-				settings_panel.visible = false
+			press(e.position)
 		else:
-			is_down = false
-			if not dragging:
-				if now - last_tap_time < 0.35 and e.position.distance_to(last_tap_pos) < 90.0:
-					drop_food(e.position)
-					last_tap_time = -10.0
-				else:
-					tap(e.position)
-					last_tap_time = now
-					last_tap_pos = e.position
-			dragging = false
+			release(e.position)
 	elif e is InputEventMouseMotion and is_down:
-		if not dragging and e.position.distance_to(press_pos) > 24.0:
-			dragging = true
-		if dragging:
-			drag_at(e.position, e.relative)
+		move(e.position, e.relative)
+
+
+func press(sp: Vector2) -> void:
+	is_down = true
+	dragging = false
+	holding = false
+	hold_t = 0.0
+	press_pos = sp
+	finger_sp = sp
+	press_t = now
+	touch_fx.down = true
+	touch_fx.pos = sp
+	touch_fx.hold = false
+	if settings_open:
+		close_settings()
+
+
+func release(sp: Vector2) -> void:
+	is_down = false
+	touch_fx.down = false
+	touch_fx.hold = false
+	if not dragging and not holding:
+		if now - last_tap_time < 0.35 and sp.distance_to(last_tap_pos) < 90.0:
+			drop_food(sp)
+			last_tap_time = -10.0
+		else:
+			# Quick, sharp taps count as harder than slow presses.
+			var strength := clampf(1.15 - (now - press_t) / 0.3, 0.35, 1.0)
+			tap(sp, strength)
+			last_tap_time = now
+			last_tap_pos = sp
+	dragging = false
+	holding = false
+
+
+func move(sp: Vector2, rel: Vector2) -> void:
+	finger_sp = sp
+	touch_fx.pos = sp
+	if not dragging and sp.distance_to(press_pos) > 24.0:
+		dragging = true
+	if dragging:
+		drag_at(sp, rel)
+
+
+## The fish under a screen point, if any (the closest one whose body covers it).
+func fish_at(sp: Vector2):
+	var best = null
+	var bd := 1e9
+	for f in fish:
+		var c: Vector3 = f.position + f.heading() * 0.05 * f.size
+		if camera.is_position_behind(c):
+			continue
+		var fsp := camera.unproject_position(c)
+		var rad: float = 0.36 * f.size / _world_per_px(c) + 26.0
+		var d := fsp.distance_to(sp)
+		if d < rad and d < bd:
+			bd = d
+			best = f
+	return best
 
 
 ## A sharp tap on the glass: a splash on the surface above the finger.
 ## Fish right next to it startle and dart away; the rest come to look.
-func tap(sp: Vector2) -> void:
+## A tap right on a fish makes that one flinch, sparkle and turn to look.
+func tap(sp: Vector2, strength := 1.0) -> void:
 	var w := screen_to_world(sp, 0.0)
 	var p := clamp_inside(w, 0.0)
-	# The water volume itself: a radial push, a little swirl and a gel bump.
-	fluid.splat(sp, Vector2.ZERO, 110.0, 1100.0, 380.0 * (1.0 if randf() < 0.5 else -1.0), 1.0)
-	# The surface only feels taps near the top (the closer, the bigger).
+	var vs := get_viewport().get_visible_rect().size
+	var hit = fish_at(sp)
+	# The water volume itself: a radial push, a pair of opposite vortices (a
+	# little jet the projection cannot cancel, unlike a pure radial push) and a
+	# strong lens bump so every tap clearly dents the view.
+	var ang := randf_range(-0.6, 0.6) + PI * 0.5
+	var dir := Vector2(cos(ang), sin(ang))
+	var perp := Vector2(-dir.y, dir.x)
+	var r := 95.0 + 35.0 * strength
+	fluid.splat(sp, dir * 900.0 * strength, r, 1100.0 * strength, 0.0, 1.1 * strength)
+	fluid.splat(sp + perp * r * 0.55, Vector2.ZERO, r * 0.7, 0.0, 1500.0 * strength, 0.25)
+	fluid.splat(sp - perp * r * 0.55, Vector2.ZERO, r * 0.7, 0.0, -1500.0 * strength, 0.25)
+	# The surface feels every tap, more the closer it is to the top.
 	var top := surface_weight(w)
-	splash_surface(w.x, 0.0, 0.07, -0.5 * maxf(top, 0.3))
+	splash_surface(w.x, 0.0, 0.07 + 0.03 * strength, -(0.35 + 0.35 * strength) * maxf(top, 0.35))
+	var any_startle := false
 	for f in fish:
+		if f == hit:
+			continue
 		var d: float = f.position.distance_to(p)
 		if d < 0.85 * f.size + 0.35:
 			f.startle(p)
+			any_startle = true
 		else:
 			var off := Vector3(randf_range(-0.25, 0.25), randf_range(-0.15, 0.15), randf_range(-0.2, 0.2))
 			f.go_to_finger(clamp_inside(p + off, 0.0))
+	var deep := clampf((sp.y / maxf(vs.y, 1.0) - 0.4) / 0.45, 0.0, 1.0)
+	if hit != null:
+		var hp: Vector3 = screen_to_world(sp, hit.position.z)
+		hit.poke(hp)
+		snd.play("plip", sp, -2.0 + 3.0 * strength, 1.25, deep * 0.5)
+		snd.play("swirl", sp, -8.0, 1.35)
+		haptic(22, 0.5)
+		touch_fx.ring(sp, 150.0, 0.9, 0.6)
+	else:
+		snd.play("plip", sp, lerpf(-7.0, 2.0, strength), lerpf(1.15, 0.92, strength), deep)
+		if any_startle:
+			snd.play("swirl", sp, -3.0)
 	_spawn_ring(screen_to_world(sp, 0.6), 0.5)
-	play_plip(1.0)
+	touch_fx.ring(sp, lerpf(110.0, 220.0, strength), lerpf(0.5, 0.85, strength))
 
 
 func drop_food(sp: Vector2) -> void:
@@ -700,17 +876,26 @@ func drop_food(sp: Vector2) -> void:
 		pel.node.mesh = food_mesh
 		pel.node.material_override = food_mat
 		var pz := clampf(p.z + randf_range(-0.25, 0.25), Z_MIN, Z_MAX)
-		pel.node.position = Vector3(x + randf_range(-0.2, 0.2), SURF_Y - 0.02, pz)
-		pel.node.scale = Vector3.ONE * randf_range(0.8, 1.2)
+		# Dropped from just above the water, a few at a time: each one plinks,
+		# bounces a little on the surface, then floats.
+		pel.delay = i * randf_range(0.04, 0.09) + randf_range(0.0, 0.05)
+		pel.node.position = Vector3(x + randf_range(-0.2, 0.2), SURF_Y + randf_range(0.25, 0.45), pz)
+		pel.base_s = randf_range(0.8, 1.2)
+		pel.node.scale = Vector3.ONE * pel.base_s
+		pel.node.visible = false
+		pel.vy = -randf_range(0.4, 0.8)
 		pel.vel = 0.0
 		pel.float_t = randf_range(1.0, 2.6)
 		pel.ph = randf() * 10.0
 		add_child(pel.node)
 		food.append(pel)
-		sim.splash(pel.node.position.x, pz, 0.035, -0.14)
 	add_ripple_event(x, p.z, 1.0)
 	_spawn_ring(screen_to_world(sp, 0.6), 0.7)
-	play_plip(1.25)
+	touch_fx.ring(sp, 170.0, 0.7, 0.8)
+	haptic(30, 0.45)
+	if not fed_once:
+		fed_once = true
+		_save_settings()
 
 
 func drag_at(sp: Vector2, rel: Vector2) -> void:
@@ -718,6 +903,7 @@ func drag_at(sp: Vector2, rel: Vector2) -> void:
 	drag_rel += rel
 	drag_pos = sp
 	drag_pending = true
+	snd.drag(clampf(rel.length() / 55.0, 0.0, 1.0))
 	if drag_emit_t > 0.0:
 		return
 	drag_emit_t = 0.033
@@ -851,6 +1037,7 @@ func _process(dt: float) -> void:
 	curious_t -= dt
 	_inject_drag(dt)
 	_inject_fish_wakes(dt)
+	_update_hold(dt)
 	_update_post(dt)
 	ripple_events = ripple_events.filter(func(e): return now - e.z < 3.5)
 
@@ -870,9 +1057,36 @@ func _process(dt: float) -> void:
 	for pel in food:
 		if pel.dead:
 			continue
+		if pel.delay > 0.0:
+			pel.delay -= dt
+			if pel.delay <= 0.0:
+				pel.node.visible = true
+			continue
 		pel.ph += dt
 		pel.life -= dt
 		var pos: Vector3 = pel.node.position
+		if pel.air:
+			# Falling onto the water: plink, a small bounce, then it floats.
+			pel.vy -= 7.0 * dt
+			pos.y += pel.vy * dt
+			var rest := SURF_Y - 0.025
+			if pos.y <= rest and pel.vy < 0.0:
+				pos.y = rest
+				if pel.bounces == 0:
+					sim.splash(pos.x, pos.z, 0.035, -0.16)
+					add_ripple_event(pos.x, pos.z, 0.25)
+					sfx("plink", pos, randf_range(-2.0, 1.0), randf_range(0.9, 1.2))
+				pel.bounces += 1
+				pel.squash = 1.0
+				if pel.bounces >= 3 or absf(pel.vy) < 0.25:
+					pel.air = false
+				else:
+					pel.vy = -pel.vy * 0.28
+			pel.node.position = pos
+			pel.squash = maxf(pel.squash - dt * 6.0, 0.0)
+			var sq: float = 1.0 - 0.4 * pel.squash
+			pel.node.scale = Vector3(1.0 / sqrt(sq), sq, 1.0 / sqrt(sq)) * pel.base_s
+			continue
 		if pel.float_t > 0.0:
 			pel.float_t -= dt
 			var push := ripple_push(pos.x, pos.z)
@@ -883,7 +1097,7 @@ func _process(dt: float) -> void:
 			pos.y = SURF_Y - 0.025 + sin(pel.ph * 3.0) * 0.004
 			if pel.float_t <= 0.0:
 				pel.vel = 0.03
-		elif pos.y > Y_MIN - 0.35:
+		elif pos.y > Y_MIN - 0.35 and not pel.landed:
 			pel.vel = lerpf(pel.vel, 0.2, dt * 0.8)
 			var fl := flow_at(pos)
 			pos.y -= pel.vel * dt
@@ -891,11 +1105,18 @@ func _process(dt: float) -> void:
 			pos.y += fl.y * 0.7 * dt
 			pos.z += (cos(pel.ph * 1.7) * 0.03 + fl.z * 0.7) * dt
 			pel.node.rotate(Vector3(0.3, 1, 0.2).normalized(), dt * 1.5)
+		else:
+			# On the floor: a couple of soft hops, then it rests.
+			if not pel.landed:
+				pel.landed = true
+				pel.hop_t = 0.0
+			pel.hop_t += dt
+			pos.y = Y_MIN - 0.35 + absf(sin(pel.hop_t * 9.0)) * 0.05 * exp(-pel.hop_t * 4.0)
 		pos.x = clampf(pos.x, -x_lim - 0.2, x_lim + 0.2)
 		pos.z = clampf(pos.z, Z_MIN - 0.2, Z_MAX + 0.2)
 		pel.node.position = pos
 		if pel.life < 2.0:
-			pel.node.scale = Vector3.ONE * maxf(pel.life / 2.0, 0.01)
+			pel.node.scale = Vector3.ONE * pel.base_s * maxf(pel.life / 2.0, 0.01)
 		if pel.life <= 0.0:
 			pel.dead = true
 			pel.node.queue_free()
@@ -932,6 +1153,8 @@ func _process(dt: float) -> void:
 		if bp.y > SURF_Y - r:
 			sim.splash(bp.x, bp.z, maxf(r * 1.6, 0.03), 0.6 * r / 0.03)
 			add_ripple_event(bp.x, bp.z, 0.15)
+			if randf() < 0.45:
+				snd.play("bubble", screen_of(bp), (r - 0.03) * 120.0, 0.03 / maxf(r, 0.012) * randf_range(0.8, 1.0))
 			b.node.queue_free()
 		else:
 			keep.append(b)
@@ -1016,6 +1239,60 @@ func _process(dt: float) -> void:
 
 	if hint_label and now > 7.0 and hint_label.modulate.a > 0.0:
 		hint_label.modulate.a = maxf(0.0, hint_label.modulate.a - dt * 0.5)
+	if feed_hint:
+		# A gentle pulsing "double-tap to feed" until the first feed, then it fades.
+		if fed_once:
+			feed_hint.modulate.a = maxf(0.0, feed_hint.modulate.a - dt * 1.2)
+		elif now > 2.0:
+			var target := 0.55 + 0.35 * sin(now * 2.2)
+			feed_hint.modulate.a = move_toward(feed_hint.modulate.a, target, dt * 1.5)
+		feed_hint.visible = feed_hint.modulate.a > 0.01
+
+
+## Press and hold (finger still): fish gather, follow and nibble; a glow under the finger.
+func _update_hold(dt: float) -> void:
+	nibble_buzz_t -= dt
+	if not is_down:
+		holding = false
+		return
+	if not holding and not dragging:
+		hold_t += dt
+		if hold_t > 0.35:
+			holding = true
+			touch_fx.hold = true
+			snd.play("plip", finger_sp, -12.0, 0.7, 0.6)
+	if holding:
+		# A slow drag keeps them following; the fluid still gets stirred by move().
+		touch_fx.hold = true
+		hold_follow_t -= dt
+		if hold_follow_t <= 0.0:
+			hold_follow_t = 0.2
+			var w := clamp_inside(screen_to_world(finger_sp, 0.0), 0.15)
+			for f in fish:
+				var off := Vector3(0, randf_range(-0.05, 0.05), randf_range(-0.12, 0.12))
+				f.follow_finger(w + off)
+
+
+## A fish nibbling the held finger: a tiny kiss sound, a ripple ring and a faint buzz.
+func fish_nibble(f) -> void:
+	var m: Vector3 = f.mouth_position()
+	sfx("nibble", m, 0.0, randf_range(0.9, 1.25))
+	var sp := screen_of(m)
+	touch_fx.ring(sp, 60.0, 0.5, 0.4)
+	fluid.splat(sp, f.heading().x * Vector2(160, 0), 30.0, 120.0, 0.0, 0.08)
+	if nibble_buzz_t <= 0.0:
+		nibble_buzz_t = 0.5
+		haptic(8, 0.2)
+
+
+## A fish sipping air at the surface: a ring of ripples, a slurp, then bubbles.
+func fish_sip(f) -> void:
+	var m: Vector3 = f.mouth_position()
+	sim.splash(m.x, m.z, 0.07, -0.35)
+	add_ripple_event(m.x, m.z, 0.9)
+	sfx("sip", m, 0.0, randf_range(0.9, 1.15))
+	for i in 3:
+		_spawn_bubble(m + Vector3(randf_range(-0.03, 0.03), -0.06 - 0.03 * i, 0), randf_range(0.01, 0.017))
 
 
 # ------------------------------------------------------------------ fluid view
@@ -1036,6 +1313,14 @@ func _build_post() -> void:
 	post_rect.material = post_mat
 	post_rect.visible = false
 	layer.add_child(post_rect)
+	# Touch rings / hold glow, above the refraction and below the UI.
+	var fx_layer := CanvasLayer.new()
+	fx_layer.layer = 5
+	add_child(fx_layer)
+	touch_fx = TouchFx.new()
+	touch_fx.set_anchors_preset(Control.PRESET_FULL_RECT)
+	touch_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fx_layer.add_child(touch_fx)
 
 
 func _update_post(dt: float) -> void:
@@ -1108,6 +1393,11 @@ func _load_settings() -> void:
 		water_idx = int(cf.get_value("tank", "water", 0))
 		petals_on = bool(cf.get_value("tank", "petals", true))
 		start_fish = clampi(int(cf.get_value("tank", "fish", 3)), 1, MAX_FISH)
+		sound_on = bool(cf.get_value("sound", "on", true))
+		music_on = bool(cf.get_value("sound", "music", true))
+		volume = clampf(float(cf.get_value("sound", "volume", 0.8)), 0.0, 1.0)
+		haptics_on = bool(cf.get_value("sound", "haptics", true))
+		fed_once = bool(cf.get_value("hints", "fed_once", false))
 
 
 func _save_settings() -> void:
@@ -1117,6 +1407,11 @@ func _save_settings() -> void:
 	cf.set_value("tank", "water", water_idx)
 	cf.set_value("tank", "petals", petals_on)
 	cf.set_value("tank", "fish", fish.size())
+	cf.set_value("sound", "on", sound_on)
+	cf.set_value("sound", "music", music_on)
+	cf.set_value("sound", "volume", volume)
+	cf.set_value("sound", "haptics", haptics_on)
+	cf.set_value("hints", "fed_once", fed_once)
 	cf.save(SETTINGS_PATH)
 
 
@@ -1148,7 +1443,12 @@ func _build_ui() -> void:
 	gsb.set_corner_radius_all(66)
 	for st in ["normal", "hover", "pressed", "focus"]:
 		gear.add_theme_stylebox_override(st, gsb)
-	gear.pressed.connect(func(): settings_panel.visible = not settings_panel.visible)
+	gear.pressed.connect(func():
+		snd.ui_click(not settings_open)
+		if settings_open:
+			close_settings()
+		else:
+			open_settings())
 	ui_root.add_child(gear)
 
 	settings_panel = PanelContainer.new()
@@ -1166,7 +1466,7 @@ func _build_ui() -> void:
 	ui_root.add_child(settings_panel)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 28)
+	vb.add_theme_constant_override("separation", 22)
 	settings_panel.add_child(vb)
 
 	var title := Label.new()
@@ -1180,6 +1480,7 @@ func _build_ui() -> void:
 	vb.add_child(row)
 	var minus := _pill_button("-", ink)
 	minus.pressed.connect(func():
+		snd.ui_click(false)
 		remove_fish()
 		_save_settings())
 	row.add_child(minus)
@@ -1190,6 +1491,7 @@ func _build_ui() -> void:
 	row.add_child(fish_count_label)
 	var plus := _pill_button("+", ink)
 	plus.pressed.connect(func():
+		snd.ui_click(true)
 		add_fish()
 		_save_settings())
 	row.add_child(plus)
@@ -1208,7 +1510,9 @@ func _build_ui() -> void:
 		b.focus_mode = Control.FOCUS_NONE
 		b.tooltip_text = WATER_PRESETS[i].name
 		var idx := i
-		b.pressed.connect(func(): apply_water(idx))
+		b.pressed.connect(func():
+			snd.ui_click(true)
+			apply_water(idx))
 		sw_row.add_child(b)
 		swatches.append(b)
 		_style_swatch(b, i)
@@ -1216,16 +1520,89 @@ func _build_ui() -> void:
 	petal_toggle = _pill_button("", ink)
 	petal_toggle.toggle_mode = true
 	petal_toggle.button_pressed = petals_on
-	petal_toggle.toggled.connect(func(on): set_petals(on))
+	petal_toggle.toggled.connect(func(on):
+		snd.ui_click(on)
+		set_petals(on))
 	_update_petal_toggle()
 	vb.add_child(petal_toggle)
 
+	var trow := HBoxContainer.new()
+	trow.add_theme_constant_override("separation", 16)
+	vb.add_child(trow)
+	sound_toggle = _toggle_button(ink, sound_on, func(on):
+		sound_on = on
+		_apply_sound_settings()
+		snd.ui_click(on))
+	trow.add_child(sound_toggle)
+	music_toggle = _toggle_button(ink, music_on, func(on):
+		music_on = on
+		_apply_sound_settings()
+		snd.ui_click(on))
+	trow.add_child(music_toggle)
+	haptics_toggle = _toggle_button(ink, haptics_on, func(on):
+		haptics_on = on
+		_apply_sound_settings()
+		snd.ui_click(on)
+		haptic(20, 0.5))
+	trow.add_child(haptics_toggle)
+
+	var vrow := HBoxContainer.new()
+	vrow.add_theme_constant_override("separation", 20)
+	vb.add_child(vrow)
+	var vl := Label.new()
+	vl.text = "Volume"
+	vl.add_theme_color_override("font_color", ink)
+	vrow.add_child(vl)
+	volume_slider = HSlider.new()
+	volume_slider.min_value = 0.0
+	volume_slider.max_value = 1.0
+	volume_slider.step = 0.05
+	volume_slider.value = volume
+	volume_slider.focus_mode = Control.FOCUS_NONE
+	volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	volume_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	volume_slider.custom_minimum_size = Vector2(0, 64)
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.86, 0.85, 0.97)
+	track.set_corner_radius_all(12)
+	track.content_margin_top = 12
+	track.content_margin_bottom = 12
+	var fill := track.duplicate()
+	fill.bg_color = Color(0.62, 0.6, 0.86)
+	volume_slider.add_theme_stylebox_override("slider", track)
+	volume_slider.add_theme_stylebox_override("grabber_area", fill)
+	volume_slider.add_theme_stylebox_override("grabber_area_highlight", fill)
+	volume_slider.add_theme_icon_override("grabber", _knob_texture(ink))
+	volume_slider.add_theme_icon_override("grabber_highlight", _knob_texture(ink))
+	volume_slider.value_changed.connect(func(v):
+		volume = v
+		_apply_sound_settings())
+	volume_slider.drag_ended.connect(func(_c): snd.ui_click(true))
+	vrow.add_child(volume_slider)
+
 	var close := _pill_button("Close", ink)
-	close.pressed.connect(func(): settings_panel.visible = false)
+	close.pressed.connect(func():
+		snd.ui_click(false)
+		close_settings())
 	vb.add_child(close)
+	_update_toggles()
+
+	feed_hint = Label.new()
+	feed_hint.text = "Double-tap to feed"
+	feed_hint.add_theme_font_size_override("font_size", 40)
+	feed_hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.95))
+	feed_hint.add_theme_color_override("font_shadow_color", Color(0.3, 0.3, 0.5, 0.4))
+	feed_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	feed_hint.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	feed_hint.offset_top = -260
+	feed_hint.offset_bottom = -200
+	feed_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	feed_hint.modulate.a = 0.0
+	feed_hint.visible = not fed_once
+	ui_root.add_child(feed_hint)
 
 	hint_label = Label.new()
-	hint_label.text = "Tap to splash  ·  Double-tap to feed  ·  Drag to swirl"
+	hint_label.text = "Tap a fish  ·  Hold to gather  ·  Drag to swirl"
 	hint_label.add_theme_font_size_override("font_size", 34)
 	hint_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
 	hint_label.add_theme_color_override("font_shadow_color", Color(0.3, 0.3, 0.5, 0.35))
@@ -1256,6 +1633,73 @@ func _pill_button(text: String, ink: Color) -> Button:
 	b.add_theme_color_override("font_hover_color", ink)
 	b.add_theme_color_override("font_pressed_color", ink)
 	return b
+
+
+func _toggle_button(ink: Color, on: bool, cb: Callable) -> Button:
+	var b := _pill_button("", ink)
+	b.toggle_mode = true
+	b.button_pressed = on
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.add_theme_font_size_override("font_size", 34)
+	b.toggled.connect(func(v):
+		cb.call(v)
+		_update_toggles())
+	return b
+
+
+func _update_toggles() -> void:
+	if sound_toggle:
+		sound_toggle.text = "Sound " + ("on" if sound_on else "off")
+		music_toggle.text = "Music " + ("on" if music_on else "off")
+		haptics_toggle.text = "Haptics " + ("on" if haptics_on else "off")
+		for b in [sound_toggle, music_toggle, haptics_toggle]:
+			b.modulate.a = 1.0 if b.button_pressed else 0.6
+
+
+func _knob_texture(ink: Color) -> Texture2D:
+	var n := 44
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	var c := (n - 1) * 0.5
+	for y in n:
+		for x in n:
+			var d := Vector2(x - c, y - c).length()
+			var a := clampf(c - d + 0.5, 0.0, 1.0)
+			var col := Color.WHITE if d < c - 5.0 else ink
+			img.set_pixel(x, y, Color(col.r, col.g, col.b, a))
+	return ImageTexture.create_from_image(img)
+
+
+func _apply_sound_settings() -> void:
+	if snd:
+		snd.sound_on = sound_on
+		snd.music_on = music_on
+		snd.volume = volume
+		snd.apply_settings()
+	_save_settings()
+
+
+## Settings panel slides/scales in from the gear and fades.
+func open_settings() -> void:
+	settings_open = true
+	if settings_tween:
+		settings_tween.kill()
+	settings_panel.visible = true
+	settings_panel.pivot_offset = Vector2(settings_panel.size.x - 60.0, -40.0)
+	settings_panel.scale = Vector2(0.86, 0.86)
+	settings_panel.modulate.a = 0.0
+	settings_tween = create_tween().set_parallel(true)
+	settings_tween.tween_property(settings_panel, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	settings_tween.tween_property(settings_panel, "modulate:a", 1.0, 0.2)
+
+
+func close_settings() -> void:
+	settings_open = false
+	if settings_tween:
+		settings_tween.kill()
+	settings_tween = create_tween().set_parallel(true)
+	settings_tween.tween_property(settings_panel, "scale", Vector2(0.9, 0.9), 0.18).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	settings_tween.tween_property(settings_panel, "modulate:a", 0.0, 0.18)
+	settings_tween.chain().tween_callback(func(): settings_panel.visible = settings_open)
 
 
 func _style_swatch(b: Button, i: int) -> void:

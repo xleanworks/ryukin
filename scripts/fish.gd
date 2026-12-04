@@ -85,6 +85,36 @@ var curious_t := 0.0     # drifting over to look at gentle ripples
 var curious_pos := Vector3.ZERO
 var flow_local := Vector3.ZERO
 var fluid_drift := Vector3.ZERO  # carried by the touchable fluid, eases off as it calms
+var flee_dur := 0.9
+# --- touch, food and idle life ---
+var eye_mat: ShaderMaterial
+var life_t := 0.0
+var trust := 0.0         # grows with gentle touches: smaller flinch, comes to the finger
+var poked := false
+var look_t := 0.0        # turning to look at what touched it
+var look_pos := Vector3.ZERO
+var flick_t := 0.0       # quick tail flick
+var shimmer := 0.0       # sparkle over the scales
+var shimmer_was := 0.0
+var follow := false      # following a held finger
+var nibble_t := 0.0
+var nibble_cd := 0.0
+var food_target = null   # the pellet it is racing for
+var food_target_d := 9.0
+var ate_target := false
+var miss_t := 0.0        # missed a pellet: turning round
+var miss_pos := Vector3.ZERO
+var wiggle_t := 0.0      # happy wiggle after eating
+var mouth_open := 0.0
+var mouth_pulse := 0.0
+var yawn_t := 0.0
+var yawn_cd := 0.0
+var glide_t := 0.0
+var glide_cd := 0.0
+var sip_t := 0.0         # rising to sip air at the surface
+var sip_cd := 0.0
+var pect_time := 0.0
+var roll_fx := 0.0
 
 
 func setup(p_variant: int, p_size: float, start: Vector3) -> void:
@@ -128,7 +158,10 @@ func setup(p_variant: int, p_size: float, start: Vector3) -> void:
 	body_mat.set_shader_parameter("gill_pink", 0.0 if look.dark > 0.5 else (0.5 if variant == Variant.WHITE else 0.25))
 	body_mat.set_shader_parameter("nacre", 1.0 if variant == Variant.WHITE else (0.5 if variant == Variant.CALICO else 0.3))
 
-	var eye_mat := ShaderMaterial.new()
+	yawn_cd = randf_range(6.0, 22.0)
+	glide_cd = randf_range(4.0, 14.0)
+	sip_cd = randf_range(10.0, 40.0)
+	eye_mat = ShaderMaterial.new()
 	eye_mat.shader = EYE_SHADER
 	eye_mat.set_shader_parameter("is_dark", look.dark)
 
@@ -151,36 +184,129 @@ func step(dt: float, world) -> void:
 	var tgt: Vector3
 	var spd: float
 	var turn_speed := 1.9
-	var food = world.nearest_food(mouth_position())
 	var mouth := mouth_position()
+	var food = world.nearest_food(mouth)
 	var top_free := false
+	var idle := false
+	var mouth_want := 0.0
+	life_t += dt
 	if chew > 0.0:
 		chew -= dt
+		mouth_want = maxf(mouth_want, 0.25 * maxf(sin(chew * 14.0), 0.0))
 	if calm_t > 0.0:
 		calm_t -= dt
+	flick_t = maxf(flick_t - dt, 0.0)
+	wiggle_t = maxf(wiggle_t - dt, 0.0)
+	nibble_t = maxf(nibble_t - dt, 0.0)
+	mouth_pulse = maxf(mouth_pulse - dt * 2.5, 0.0)
+	shimmer = maxf(shimmer - dt * 0.55, 0.0)
+	trust = maxf(trust - dt * 0.004, 0.0)
+	yawn_cd -= dt
+	glide_cd -= dt
+	sip_cd -= dt
+
+	# Was the pellet we were racing for eaten by someone else right under our nose?
+	if food_target != null and food_target.dead:
+		if not ate_target and food_target_d < 0.6 * size + 0.2 and miss_t <= 0.0:
+			miss_t = 0.7
+			var back := -heading()
+			back.y = 0.0
+			miss_pos = position + back.normalized().rotated(Vector3.UP, randf_range(-0.7, 0.7)) * 0.9
+		food_target = null
+	ate_target = false
+
 	if flee_t > 0.0:
-		# Startled: a fast dart away from the tap, then glide and calm down.
+		# Startled (or just poked): a fast dart away, then glide and calm down.
 		flee_t -= dt
 		tgt = position + flee_dir * 2.0
-		spd = 2.4 * size * (0.4 + 0.6 * flee_t / 0.9)
+		spd = 2.4 * size * (0.4 + 0.6 * flee_t / flee_dur)
 		turn_speed = 7.0
 		if flee_t <= 0.0:
-			calm_t = 2.5
+			if poked:
+				# Turn back round and have a look at what touched it.
+				calm_t = 0.0
+				look_t = 1.3
+			else:
+				calm_t = 2.5
+	elif miss_t > 0.0:
+		# Missed the pellet: swing round and look for another.
+		miss_t -= dt
+		tgt = miss_pos
+		spd = 0.55 * size
+		turn_speed = 5.0
+	elif look_t > 0.0:
+		look_t -= dt
+		tgt = look_pos
+		spd = 0.05
+		turn_speed = 4.0
+		if look_t <= 0.0:
+			poked = false
+			if trust > 0.25:
+				# Familiar with the finger now: comes back to it.
+				finger_pos = look_pos
+				finger_t = 2.0 + trust * 2.5
+				follow = false
 	elif food != null and calm_t <= 0.0:
 		tgt = food.node.position
-		spd = 0.95 * size
-		turn_speed = 2.8
+		# Racing: the more fish chasing the same pellet, the harder it swims.
+		var rivals := 0
+		for o in world.fish:
+			if o != self and o.food_target == food:
+				rivals += 1
+		spd = minf(0.95 + 0.22 * rivals, 1.45) * size
+		turn_speed = 2.8 + 0.5 * rivals
+		food_target = food
+		food_target_d = mouth.distance_to(tgt)
 		# Floating food: allowed to come right up and gulp it at the surface.
 		top_free = tgt.y > world.top_limit(false) - 0.2
-		if mouth.distance_to(tgt) < 0.13 * size + 0.03:
+		if food_target_d < 0.13 * size + 0.03:
 			world.eat_food(food, self)
+			ate_target = true
 			chew = 1.2
+			wiggle_t = 0.9
+			mouth_pulse = 1.0
+			shimmer = maxf(shimmer, 0.3)
 	elif finger_t > 0.0:
 		finger_t -= dt
 		tgt = finger_pos
-		var d := position.distance_to(tgt)
-		spd = 0.12 if d < 0.45 * size else 0.85 * size
-		turn_speed = 2.6
+		var d := mouth.distance_to(tgt)
+		if follow:
+			# Held finger: drift over, curious, nose right up to it and nibble.
+			spd = clampf(d * 0.9, 0.05, 0.55) * size
+			turn_speed = 2.4
+			if d < 0.22 * size + 0.05:
+				nibble_cd -= dt
+				if nibble_cd <= 0.0:
+					nibble_cd = randf_range(0.45, 1.3)
+					nibble_t = 0.22
+					mouth_pulse = 0.9
+					world.fish_nibble(self)
+				if nibble_t > 0.0:
+					spd = 0.35 * size
+					tgt = finger_pos + heading() * 0.08
+				else:
+					spd = 0.03
+		else:
+			spd = 0.12 if position.distance_to(tgt) < 0.45 * size else 0.85 * size
+			turn_speed = 2.6
+		if finger_t <= 0.0:
+			follow = false
+	elif sip_t > 0.0:
+		# Up to the surface for a sip of air.
+		sip_t -= dt
+		top_free = true
+		var h := heading()
+		tgt = Vector3(position.x + h.x * 0.5, world.surf_y, position.z + h.z * 0.3)
+		spd = 0.32 * size
+		turn_speed = 1.6
+		mouth_want = maxf(mouth_want, 0.35 * smoothstep(world.surf_y - 0.8, world.surf_y - 0.25, mouth.y))
+		if mouth.y > world.surf_y - 0.27:
+			sip_t = 0.0
+			mouth_pulse = 1.0
+			world.fish_sip(self)
+			wander_target = position + Vector3(h.x * 1.2, -0.9, 0)
+			wander_target = world.clamp_inside(wander_target, 0.2)
+			wander_t = randf_range(3.0, 5.0)
 	elif curious_t > 0.0 and calm_t <= 0.0:
 		# Gentle ripples: amble over, slowly, and hover nearby.
 		curious_t -= dt
@@ -188,7 +314,9 @@ func step(dt: float, world) -> void:
 		var dc := position.distance_to(tgt)
 		spd = 0.1 if dc < 0.6 * size else 0.5 * size
 		turn_speed = 2.0
+		idle = true
 	else:
+		idle = true
 		wander_t -= dt
 		if wander_t <= 0.0 or position.distance_to(wander_target) < 0.45 * size:
 			_pick_wander(world)
@@ -196,8 +324,38 @@ func step(dt: float, world) -> void:
 		spd = (0.26 + 0.1 * sin(phase * 0.11 + seed_f)) * size
 		if calm_t > 0.0:
 			spd *= 0.6
+		if sip_cd <= 0.0 and calm_t <= 0.0:
+			sip_cd = randf_range(28.0, 55.0)
+			sip_t = 9.0
+		if glide_cd <= 0.0 and speed > 0.12:
+			glide_cd = randf_range(9.0, 20.0)
+			glide_t = randf_range(2.5, 4.5)
 
-	# Separation from the other fish.
+	# Idle life: lazy glides (tail stops, it coasts and sinks a touch) and yawns.
+	var glide_k := 0.0
+	if glide_t > 0.0:
+		glide_t -= dt
+		if idle:
+			glide_k = smoothstep(0.0, 0.6, glide_t) * smoothstep(0.0, 0.8, 4.5 - glide_t)
+			spd *= lerpf(1.0, 0.55, glide_k)
+	if idle and yawn_cd <= 0.0 and yawn_t <= 0.0:
+		yawn_t = 1.7
+		yawn_cd = randf_range(14.0, 34.0)
+	var yawn_k := 0.0
+	if yawn_t > 0.0:
+		yawn_t -= dt
+		var k := 1.0 - yawn_t / 1.7
+		yawn_k = pow(maxf(sin(PI * k), 0.0), 0.8)
+		mouth_want = maxf(mouth_want, yawn_k)
+	mouth_want = maxf(mouth_want, mouth_pulse * mouth_pulse)
+	if nibble_t > 0.0:
+		mouth_want = maxf(mouth_want, 0.8)
+	mouth_open = lerpf(mouth_open, mouth_want, minf(1.0, dt * 14.0))
+
+	# Separation from the other fish, plus a gentle look-ahead swerve.
+	var avoid := 0.0
+	var h0 := heading()
+	var left := Vector3(-sin(yaw), 0.0, -cos(yaw))
 	for o in world.fish:
 		if o == self:
 			continue
@@ -207,12 +365,23 @@ func step(dt: float, world) -> void:
 		if dist < r and dist > 0.001:
 			var k := (r - dist) / r
 			push += dv / dist * k * 1.6 * dt
+		var rel: Vector3 = o.position - position
+		var ahead := rel.dot(h0)
+		var reach: float = 1.1 * size
+		if ahead > 0.0 and ahead < reach:
+			var lateral := (rel - h0 * ahead).length()
+			var wide: float = 0.42 * (size + o.size)
+			if lateral < wide:
+				var s := signf(rel.dot(left))
+				if s == 0.0:
+					s = 1.0
+				avoid -= s * (1.0 - ahead / reach) * (1.0 - lateral / wide)
 	push *= pow(0.25, dt)
 
 	var to := tgt - position
 	# Look ahead; if the nose would leave the tank, steer back toward the middle.
-	var ahead := position + heading() * 0.75 * size
-	if flee_t <= 0.0 and not world.inside(ahead, 0.0, top_free):
+	var ahead_p := position + heading() * 0.75 * size
+	if flee_t <= 0.0 and not world.inside(ahead_p, 0.0, top_free):
 		var c: Vector3 = world.tank_center()
 		to = c - position
 		to.y *= 0.35
@@ -224,17 +393,21 @@ func step(dt: float, world) -> void:
 	if flat < 0.05 and abs(to.y) < 0.05:
 		want_yaw = yaw
 		want_pitch = 0.0
+	if yawn_k > 0.0:
+		want_pitch += 0.18 * yawn_k
 	var dy := wrapf(want_yaw - yaw, -PI, PI)
 	var stepv := clampf(dy, -turn_speed * dt, turn_speed * dt)
+	stepv += clampf(avoid, -1.0, 1.0) * 1.3 * dt
 	yaw += stepv
 	turn_rate = lerpf(turn_rate, stepv / max(dt, 0.0001), minf(1.0, dt * 4.0))
-	pitch = lerpf(pitch, want_pitch, minf(1.0, dt * 1.4))
+	pitch = lerpf(pitch, want_pitch - 0.08 * glide_k, minf(1.0, dt * 1.4))
 
 	var dist_t := to.length()
 	var target_speed := minf(spd, dist_t * 1.6 + 0.04)
 	if flee_t > 0.0:
 		target_speed = spd
-	speed = lerpf(speed, target_speed, minf(1.0, dt * (6.0 if flee_t > 0.0 else 1.8)))
+	var accel := 6.0 if flee_t > 0.0 else (0.6 if glide_k > 0.3 else 1.8)
+	speed = lerpf(speed, target_speed, minf(1.0, dt * accel))
 	# The current carries the fish a little too.
 	var fl: Vector3 = world.flow_at(position)
 	position += heading() * speed * dt + push + fl * dt * 0.35
@@ -259,26 +432,44 @@ func step(dt: float, world) -> void:
 
 	position = world.clamp_inside(position, 0.0, top_free, size)
 	# Fins trail in the water moving past them: current minus own motion.
-	var rel := fl * 6.0 + ff * 1.5 - heading() * speed * 0.25
-	var fl_local: Vector3 = basis.inverse() * rel
+	var rel_f := fl * 6.0 + ff * 1.5 - heading() * speed * 0.25
+	var fl_local: Vector3 = basis.inverse() * rel_f
 	flow_local = flow_local.lerp(fl_local.limit_length(0.55), minf(1.0, dt * 4.0))
 	fin_mat.set_shader_parameter("flow", flow_local)
 
 	roll = lerpf(roll, clampf(-turn_rate * 0.32, -0.6, 0.6), minf(1.0, dt * 3.0))
+	var flick := flick_t / 0.35
 	bend = lerpf(bend, clampf(turn_rate * 0.32, -0.55, 0.55), minf(1.0, dt * 4.0))
-	phase += dt * (3.2 + speed * 7.0 + absf(turn_rate) * 1.2)
+	# Happy wiggle after eating: a quick shimmy and a roll from side to side.
+	var wig := wiggle_t / 0.9
+	roll_fx = sin(life_t * 21.0) * 0.28 * wig * wig
+	var beat := 3.2 + speed * 7.0 + absf(turn_rate) * 1.2 + flick * 22.0 + wig * 10.0
+	phase += dt * beat * lerpf(1.0, 0.35, glide_k)
 	_apply_transform()
 
 	var amp := 0.07 + speed * 0.12 + absf(turn_rate) * 0.02
 	if chew > 0.0:
 		amp += 0.02
+	amp = amp * lerpf(1.0, 0.25, glide_k) + flick * 0.22 + wig * 0.06
 	for m in [body_mat, fin_mat]:
 		m.set_shader_parameter("swim_phase", phase)
 		m.set_shader_parameter("swim_amp", amp)
-		m.set_shader_parameter("turn", bend)
+		m.set_shader_parameter("turn", bend + flick * 0.35 * sin(life_t * 30.0))
 	fin_mat.set_shader_parameter("flutter", 0.8 + speed * 1.2)
-	fin_time += dt * (0.85 + speed * 1.6 + absf(turn_rate) * 0.3)
+	fin_time += dt * (0.85 + speed * 1.6 + absf(turn_rate) * 0.3) * lerpf(1.0, 0.5, glide_k)
 	fin_mat.set_shader_parameter("fin_time", fin_time)
+	# Pectorals flutter hardest while hovering (slow), relax while gliding.
+	var hover := 1.0 - clampf(speed / (0.22 * size), 0.0, 1.0)
+	var pect_amp := lerpf(0.9, 2.0, hover) * lerpf(1.0, 0.4, glide_k) + yawn_k * 0.8
+	pect_time += dt * (3.3 + hover * 4.5)
+	fin_mat.set_shader_parameter("pect_time", pect_time)
+	fin_mat.set_shader_parameter("pect_amp", pect_amp)
+	if eye_mat:
+		eye_mat.set_shader_parameter("mouth_open", mouth_open)
+	if shimmer > 0.0 or shimmer_was > 0.0:
+		body_mat.set_shader_parameter("shimmer", shimmer)
+		body_mat.set_shader_parameter("shimmer_time", life_t)
+	shimmer_was = shimmer
 
 
 func _pick_wander(world) -> void:
@@ -295,28 +486,74 @@ func _pick_wander(world) -> void:
 
 
 func go_to_finger(p: Vector3) -> void:
-	if flee_t > 0.0:
+	if flee_t > 0.0 or look_t > 0.0:
 		return
 	finger_pos = p
 	finger_t = 4.0
+	follow = false
+
+
+## Press and hold: drift over, follow the finger and nibble at it.
+## main.gd calls this a few times a second while the finger is held.
+func follow_finger(p: Vector3) -> void:
+	if flee_t > 0.0:
+		return
+	finger_pos = p
+	finger_t = 0.6
+	follow = true
+	curious_t = 0.0
+	sip_t = 0.0
 
 
 ## A sharp tap right next to the fish: dart away from it.
 func startle(from: Vector3) -> void:
+	if trust > 0.6:
+		# It knows the finger by now: just a flinch.
+		poke(from)
+		return
 	var d := position - from
 	d.y *= 0.4
 	d.z *= 0.5
 	if d.length() < 0.05:
 		d = Vector3(randf_range(-1, 1), 0, 0)
 	flee_dir = d.normalized()
+	flee_dur = 0.9
 	flee_t = 0.9
+	poked = false
+	look_t = 0.0
 	finger_t = 0.0
 	curious_t = 0.0
+	sip_t = 0.0
+	follow = false
+
+
+## A touch right on the fish: flinch with a tail flick and a sparkle, then turn
+## to look at the finger. Each gentle touch makes it a little more familiar:
+## the flinch gets smaller and it comes back to the finger.
+func poke(from: Vector3) -> void:
+	var d := position - from
+	d.y *= 0.3
+	d.z *= 0.4
+	if d.length() < 0.05:
+		d = -heading()
+	flee_dir = d.normalized()
+	flee_dur = lerpf(0.5, 0.18, trust)
+	flee_t = flee_dur
+	poked = true
+	look_pos = from
+	flick_t = 0.35
+	shimmer = 1.0
+	trust = minf(trust + 0.2, 1.0)
+	finger_t = 0.0
+	curious_t = 0.0
+	sip_t = 0.0
+	follow = false
+	glide_t = 0.0
 
 
 ## Gentle ripples: come and have a look.
 func curious(p: Vector3) -> void:
-	if flee_t > 0.0 or finger_t > 0.0:
+	if flee_t > 0.0 or finger_t > 0.0 or look_t > 0.0:
 		return
 	curious_pos = p + Vector3(randf_range(-0.3, 0.3), randf_range(-0.2, 0.1), randf_range(-0.2, 0.2))
 	curious_t = 3.0
@@ -327,7 +564,7 @@ func _apply_transform() -> void:
 	var up := (Vector3.UP - fwd * fwd.dot(Vector3.UP)).normalized()
 	var side := fwd.cross(up)
 	var b := Basis(fwd, up, side)
-	b = b * Basis(Vector3.RIGHT, roll)
+	b = b * Basis(Vector3.RIGHT, roll + roll_fx)
 	basis = b.scaled(Vector3.ONE * size)
 
 

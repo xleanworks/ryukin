@@ -21,6 +21,9 @@ uniform float nacre = 0.5;
 uniform float swim_phase = 0.0;
 uniform float swim_amp = 0.08;
 uniform float turn = 0.0;
+// Touch reaction: a brief sparkle running over the scales (0..1).
+uniform float shimmer = 0.0;
+uniform float shimmer_time = 0.0;
 
 #include "res://shaders/water_common.gdshaderinc"
 
@@ -189,6 +192,14 @@ void fragment() {
 	em += col * vec3(1.0, 0.86, 0.82) * thin * 0.22 * (1.0 - is_dark * 0.8);
 	em += mix(vec3(1.0, 0.97, 0.94), pearl, 0.5) * (glint * 0.7 + glint2 * 0.3) * mix(1.0, 0.4, is_dark);
 	em += caustic_tint.rgb * cau * cau_mask * caustic_strength * caustic_tint.a * mix(0.6, 0.35, is_dark);
+	if (shimmer > 0.001) {
+		// Twinkling scales plus a soft band of light sweeping head to tail.
+		float cellr = fract(sc.z * 53.1);
+		float tw = pow(max(sin(shimmer_time * 9.0 + cellr * 40.0), 0.0), 12.0) * sm;
+		float sweep = exp(-pow((u - (1.0 - shimmer) * 1.3 + 0.15) / 0.12, 2.0));
+		vec3 spark = mix(vec3(1.0, 0.95, 0.85), pearl, 0.4);
+		em += spark * shimmer * (tw * 1.2 + sweep * 0.35 + fres * 0.25) * mix(1.0, 0.7, is_dark);
+	}
 	EMISSION = em * tr + water_fog.rgb * fogk * 0.6;
 	RIM = 0.35;
 	RIM_TINT = 0.6;

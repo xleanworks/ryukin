@@ -5,6 +5,17 @@ shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_lambert_wrap, specular_schlick_ggx;
 
 uniform float is_dark = 0.0;
+// 0 closed .. 1 wide open (yawns, gulps, nibbles). Only the mouth vertices move.
+uniform float mouth_open = 0.0;
+
+void vertex() {
+	if (VERTEX.x > 0.38) {
+		float k = mouth_open;
+		VERTEX.y = -0.03 + (VERTEX.y + 0.03) * (1.0 + k * 1.6);
+		VERTEX.z *= 1.0 + k * 0.35;
+		VERTEX.x += k * 0.006;
+	}
+}
 
 void fragment() {
 	float hl = 1.0 - COLOR.a;

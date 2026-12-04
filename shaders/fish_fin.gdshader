@@ -18,6 +18,9 @@ uniform float swim_amp = 0.08;
 uniform float turn = 0.0;
 uniform float flutter = 1.0;
 uniform float fin_time = 0.0;
+// Pectoral paddling: its own clock and strength (flutters harder while hovering).
+uniform float pect_time = 0.0;
+uniform float pect_amp = 1.0;
 // Water current at the fish, in the fish's local frame (from main.gd flow_at()).
 uniform vec3 flow = vec3(0.0);
 
@@ -74,10 +77,10 @@ void vertex() {
 		fo = sin(s * 12.0 - ft * 1.5) * t;
 	} else {
 		// Pectorals paddle.
-		float a = ft * 3.3 + ph;
-		p.x += t * 0.08 * sin(a);
-		p.z += side * t * 0.07 * (0.5 + 0.5 * cos(a));
-		p.y += t * 0.025 * sin(a + 1.0);
+		float a = pect_time + ph;
+		p.x += t * 0.08 * pect_amp * sin(a);
+		p.z += side * t * 0.07 * pect_amp * (0.5 + 0.5 * cos(a));
+		p.y += t * 0.025 * pect_amp * sin(a + 1.0);
 		fo = sin(a) * t * 0.6;
 	}
 	// The current pushes the soft outer parts of every fin downstream.

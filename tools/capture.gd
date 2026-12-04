@@ -4,7 +4,10 @@ extends SceneTree
 ##       --out=/tmp/shot.png --wait=3.0 --scenario=default
 ## Scenarios: default, calm, feed, ripple, rain, below, night, night_ripple,
 ##            startle, settings, many, closeup_white, closeup_black, closeup_calico,
-##            closeup_ripple, swirl, night_swirl, swirl_tap
+##            closeup_ripple, swirl, night_swirl, swirl_tap,
+##            poke (gentle touches on a fish, the last one at wait - 0.25 s),
+##            hold (finger pressed and held mid-tank from t = 0.8 s),
+##            frenzy (three pinches of food near the fish, racing for it)
 ## The swirl scenarios drag a finger in loops mid-screen from t = 2.0 s to
 ## 3.1 s, so --wait=1.9 is "before", ~3.0 "during", ~3.8 "after" and ~6.5 calm.
 ## --fluid=/path.png also saves the decoded fluid texture.
@@ -34,6 +37,8 @@ func _initialize() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://settings.cfg"))
 	main = load("res://main.tscn").instantiate()
 	root.add_child(main)
+	if main.snd:
+		main.snd.start()
 
 
 func _once(key: String) -> bool:
@@ -57,7 +62,7 @@ func _process(delta: float) -> bool:
 					main.add_fish()
 		"settings":
 			if _once("open"):
-				main.settings_panel.visible = true
+				main.open_settings()
 		"night":
 			if _once("night"):
 				main.apply_water(4)
@@ -92,6 +97,23 @@ func _process(delta: float) -> bool:
 				main.is_down = false
 			if scenario == "swirl_tap" and t > t0 + dur + 0.25 and _once("tap"):
 				main.tap(Vector2(vs.x * 0.35, vs.y * 0.68))
+		"poke":
+			for k in [1.7, 1.0, 0.25]:
+				if t > wait - k and _once("poke%s" % k) and main.fish.size() > 0:
+					var f = main.fish[0]
+					var sp: Vector2 = main.camera.unproject_position(f.position)
+					main.press(sp)
+					main.release(sp)
+					main.last_tap_time = -10.0
+		"hold":
+			if t > 0.8 and _once("press"):
+				main.press(Vector2(vs.x * 0.5, vs.y * 0.52))
+		"frenzy":
+			for k in [0.4, 0.9, 1.4]:
+				if t > k and _once("feed%s" % k):
+					var c: Vector3 = main.fish[0].position if main.fish.size() > 0 else Vector3.ZERO
+					var sp2: Vector2 = main.camera.unproject_position(c)
+					main.drop_food(Vector2(clampf(sp2.x + randf_range(-120, 120), 100, vs.x - 100), vs.y * 0.2))
 		"rain":
 			# Many splashes everywhere: shows caustic rings sweeping the tank.
 			if frames % 6 == 0 and t < wait - 0.2:
