@@ -12,10 +12,36 @@ model assets.
 
 | Gesture | What happens |
 |---|---|
-| Tap | A push and a little swirl in the water; fish right next to it startle, the rest come to look. Taps near the top splash the surface |
-| Double tap | Drops a pinch of food; pellets sink and the fish chase and eat them |
+| Tap | A push, a pair of opposite vortices and a lens bump in the water (clearly visible), a surface splash and a ring under the finger; fish right next to it startle, the rest come to look. Quick taps are "harder" (bigger, louder) |
+| Tap a fish | It flinches, flicks its tail, sparkles and turns to look at your finger. Repeated gentle touches make it familiar: smaller flinch, then it comes back to the finger |
+| Press and hold | A soft glow under the finger; fish gather slowly, follow it (also during a slow drag) and nibble at it |
+| Double tap | Drops a pinch of food: pellets plink and bounce on the surface, float, then sink and hop on the floor. Fish race for them (faster with rivals), a fish that misses turns round, fed fish do a happy wiggle. A "Double-tap to feed" hint pulses until the first feed |
 | Drag (anywhere) | Stirs the water volume itself: the view warps like a swirled gel, and fish, fins, petals, food, bubbles and motes are carried by the flow. Near the top it also ripples the surface |
-| Gear (top right) | Add/remove fish (1-8), water colour (Lavender, Sky, Mint, Peach, Night), sakura petals on/off |
+| Gear (top right) | Animated panel: add/remove fish (1-8), water colour (Lavender, Sky, Mint, Peach, Night), sakura petals, Sound, Music, Haptics, Volume |
+
+Idle life: yawns (the mouth really opens), pectoral fins flutter harder while
+hovering, lazy glides (tail stops, the fish coasts), trips to the surface to sip
+air (ripple, slurp, bubbles), and a look-ahead swerve so fish avoid each other.
+Haptics (`Input.vibrate_handheld`, toggle in settings): tapping a fish, feeding,
+a faint buzz on nibbles. A no-op where unsupported.
+
+## Sound
+
+All original, synthesised offline with numpy by `tools/gen_audio.py` into `audio/`
+(no samples): a 24 s seamless water bed (circular-FFT shaped noise, whole-cycle
+swells, distant bubble trickles), a 32 s pentatonic pad, a koto / music-box chime
+(Karplus-Strong + bell partials) that `scripts/sound.gd` plays as sparse wandering
+D-pentatonic notes, and one-shots: tap plips, food plinks, gulp pops, bubble pops,
+petal ticks, startle swirl, air sip, nibble, UI clicks, plus a drag swish loop.
+
+`scripts/sound.gd` builds the buses in code: Ambience, Music, SFX, **Deep** (lowpass +
+short reverb, for events deep in the tank) and Swish (its lowpass and volume follow
+drag speed, easing out). Events use a 12-voice `AudioStreamPlayer2D` pool placed at the
+event's screen x (panning), random variant / pitch / volume, and per-kind voice caps and
+minimum gaps. Master has a hard limiter at -1.5 dBFS. Audio starts on the first touch
+(web audio needs a gesture). `tools/render_mix.py out.wav` renders the same mix offline
+with a scripted 20 s of play and prints peak/RMS (currently about -3.2 dBFS peak,
+-22 dBFS RMS, no clipping).
 
 Settings persist in `user://settings.cfg`.
 
@@ -27,6 +53,8 @@ scripts/main.gd           camera, lights, tank, water, petals, bubbles, food, in
 scripts/fish.gd           procedural ArrayMesh fish + steering AI
 scripts/water_sim.gd      GPU surface heightfield (ripples, caustics)
 scripts/fluid_sim.gd      GPU screen-space stable fluids (the touchable volume) + CPU readback
+scripts/sound.gd          buses, voice pool, ambience, music, drag swish
+audio/                    generated sounds (tools/gen_audio.py), tools/render_mix.py checks the mix
 shaders/fluid_*.gdshader  fluid passes (advect, jacobi, project, dye, copy, out, down) and the post warp
 shaders/fish_body.gdshader  pearl fresnel, iridescence, procedural overlapping scales, rim, caustics, swim wave
 shaders/fish_fin.gdshader   translucent fins, procedural forked rays, feathered edge, flutter, cull_disabled
@@ -124,6 +152,7 @@ xvfb-run -a -s "-screen 0 1200x2000x24" godot --path . --rendering-driver opengl
   --out=/tmp/shot.png --wait=3 --scenario=default
 # scenarios: default feed ripple settings night many closeup_white closeup_black closeup_calico
 #            swirl night_swirl swirl_tap (scripted mid-screen drag loop from t=2.0 to 3.1 s)
+#            poke (gentle touches on a fish) hold (press and hold from t=0.8 s) frenzy (3 feeds)
 # Add --fixed-fps 30 so scripted timings are in game time on slow software GL;
 # tools/fluid_round.sh <prefix> 1|2|3|sheet does this for the fluid set.
 ```

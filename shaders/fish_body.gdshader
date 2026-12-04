@@ -198,7 +198,7 @@ void fragment() {
 		float tw = pow(max(sin(shimmer_time * 9.0 + cellr * 40.0), 0.0), 12.0) * sm;
 		float sweep = exp(-pow((u - (1.0 - shimmer) * 1.3 + 0.15) / 0.12, 2.0));
 		vec3 spark = mix(vec3(1.0, 0.95, 0.85), pearl, 0.4);
-		em += spark * shimmer * (tw * 1.2 + sweep * 0.35 + fres * 0.25) * mix(1.0, 0.7, is_dark);
+		em += spark * shimmer * (tw * 1.6 + sweep * 0.5 + fres * 0.35) * mix(1.0, 0.7, is_dark);
 	}
 	EMISSION = em * tr + water_fog.rgb * fogk * 0.6;
 	RIM = 0.35;

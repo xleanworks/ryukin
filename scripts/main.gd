@@ -153,7 +153,7 @@ class TouchFx:
 			var g := glow * (0.85 + 0.15 * sin(t * 3.0))
 			for i in 7:
 				var k := 1.0 - float(i) / 7.0
-				draw_circle(pos, 150.0 * k, Color(1.0, 0.98, 0.92, 0.045 * g))
+				draw_circle(pos, 160.0 * k, Color(1.0, 0.98, 0.92, 0.06 * g))
 			draw_arc(pos, 92.0 + 6.0 * sin(t * 2.4), 0.0, TAU, 64, Color(1, 1, 1, 0.45 * g), 3.0, true)
 			draw_arc(pos, 128.0 + 8.0 * sin(t * 2.4 + 1.2), 0.0, TAU, 64, Color(1, 1, 1, 0.18 * g), 2.0, true)
 		if press_a > 0.003:
@@ -1594,8 +1594,8 @@ func _build_ui() -> void:
 	feed_hint.add_theme_color_override("font_shadow_color", Color(0.3, 0.3, 0.5, 0.4))
 	feed_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	feed_hint.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	feed_hint.offset_top = -260
-	feed_hint.offset_bottom = -200
+	feed_hint.offset_top = -320
+	feed_hint.offset_bottom = -260
 	feed_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	feed_hint.modulate.a = 0.0
 	feed_hint.visible = not fed_once
