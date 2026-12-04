@@ -84,6 +84,7 @@ var calm_t := 0.0        # settling down after a fright
 var curious_t := 0.0     # drifting over to look at gentle ripples
 var curious_pos := Vector3.ZERO
 var flow_local := Vector3.ZERO
+var fluid_drift := Vector3.ZERO  # carried by the touchable fluid, eases off as it calms
 
 
 func setup(p_variant: int, p_size: float, start: Vector3) -> void:
@@ -237,12 +238,30 @@ func step(dt: float, world) -> void:
 	# The current carries the fish a little too.
 	var fl: Vector3 = world.flow_at(position)
 	position += heading() * speed * dt + push + fl * dt * 0.35
+	# The stirred volume shoves the fish (with a little inertia) and turns it:
+	# horizontal flow swings the nose downstream, swirl pitches and rolls it.
+	# Its own steering then brings it back.
+	var fs: Vector4 = world.fluid_sample(position)
+	var ff := Vector3(fs.x, fs.y, fs.z)
+	fluid_drift = fluid_drift.lerp(ff * 0.6, minf(1.0, dt * 5.0))
+	position += fluid_drift * dt
+	var hf := Vector2(ff.x, ff.z)
+	var fmag := ff.length()
+	if hf.length() > 0.05 and flee_t <= 0.0:
+		var fy := atan2(-hf.y, hf.x)
+		var dyf := wrapf(fy - yaw, -PI, PI)
+		var ts := dyf * clampf(hf.length() * 0.9, 0.0, 1.2) * dt * 2.2
+		yaw += ts
+		turn_rate += ts / maxf(dt, 0.0001) * 0.5
+	if fmag > 0.02:
+		pitch = clampf(pitch + fs.w * 0.2 * dt + ff.y * 0.6 * dt, -0.7, 0.7)
+		roll = clampf(roll + fs.w * 0.25 * dt, -0.8, 0.8)
 
 	position = world.clamp_inside(position, 0.0, top_free, size)
 	# Fins trail in the water moving past them: current minus own motion.
-	var rel := fl * 6.0 - heading() * speed * 0.25
+	var rel := fl * 6.0 + ff * 1.5 - heading() * speed * 0.25
 	var fl_local: Vector3 = basis.inverse() * rel
-	flow_local = flow_local.lerp(fl_local.limit_length(0.4), minf(1.0, dt * 3.0))
+	flow_local = flow_local.lerp(fl_local.limit_length(0.55), minf(1.0, dt * 4.0))
 	fin_mat.set_shader_parameter("flow", flow_local)
 
 	roll = lerpf(roll, clampf(-turn_rate * 0.32, -0.6, 0.6), minf(1.0, dt * 3.0))

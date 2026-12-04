@@ -4,7 +4,10 @@ extends SceneTree
 ##       --out=/tmp/shot.png --wait=3.0 --scenario=default
 ## Scenarios: default, calm, feed, ripple, rain, below, night, night_ripple,
 ##            startle, settings, many, closeup_white, closeup_black, closeup_calico,
-##            closeup_ripple
+##            closeup_ripple, swirl, night_swirl, swirl_tap
+## The swirl scenarios drag a finger in loops mid-screen from t = 2.0 s to
+## 3.1 s, so --wait=1.9 is "before", ~3.0 "during", ~3.8 "after" and ~6.5 calm.
+## --fluid=/path.png also saves the decoded fluid texture.
 
 var t := 0.0
 var frames := 0
@@ -13,6 +16,8 @@ var wait := 3.0
 var scenario := "default"
 var main: Node3D
 var did := {}
+var fluid_path := ""
+var last_sp := Vector2.ZERO
 
 
 func _initialize() -> void:
@@ -21,6 +26,8 @@ func _initialize() -> void:
 			out_path = a.substr(6)
 		elif a.begins_with("--wait="):
 			wait = float(a.substr(7))
+		elif a.begins_with("--fluid="):
+			fluid_path = a.substr(8)
 		elif a.begins_with("--scenario="):
 			scenario = a.substr(11)
 	# Start from default settings so earlier captures do not leak in.
@@ -65,6 +72,26 @@ func _process(delta: float) -> bool:
 				main.tap(Vector2(vs.x * 0.3, vs.y * 0.7))
 			if t > wait - 0.7 and _once("tap2"):
 				main.tap(Vector2(vs.x * 0.72, vs.y * 0.3))
+		"swirl", "night_swirl", "swirl_tap":
+			if scenario == "night_swirl" and _once("night"):
+				main.apply_water(4)
+			var t0 := 2.0
+			var dur := 1.1
+			if t > t0 and t < t0 + dur:
+				# A loop and a half around the middle of the tank, widening.
+				var k := (t - t0) / dur
+				var ang := -PI * 0.5 + k * TAU * 1.5
+				var rad := vs.x * (0.16 + 0.1 * k)
+				var sp := Vector2(vs.x * 0.5, vs.y * 0.5) + Vector2(cos(ang), sin(ang)) * rad
+				if _once("down"):
+					last_sp = sp
+				main.is_down = true
+				main.drag_at(sp, sp - last_sp)
+				last_sp = sp
+			elif t >= t0 + dur and _once("up"):
+				main.is_down = false
+			if scenario == "swirl_tap" and t > t0 + dur + 0.25 and _once("tap"):
+				main.tap(Vector2(vs.x * 0.35, vs.y * 0.68))
 		"rain":
 			# Many splashes everywhere: shows caustic rings sweeping the tank.
 			if frames % 6 == 0 and t < wait - 0.2:
@@ -97,11 +124,17 @@ func _process(delta: float) -> bool:
 					sv = -sv
 				main.camera.position = fp - fwd * 0.5 + sv * 3.8 + Vector3(0, 0.3, 0)
 				main.camera.look_at(fp - fwd * 0.5, Vector3.UP)
+	if OS.get_environment("CAP_DEBUG") != "" and frames % 10 == 0:
+		print("t=%.2f now=%.2f frames=%d fps=%d" % [t, main.now, frames, Engine.get_frames_per_second()])
 	if t >= wait and frames > 30:
 		if _once("save"):
 			await RenderingServer.frame_post_draw
 			var img := root.get_texture().get_image()
 			img.save_png(out_path)
+			if fluid_path != "":
+				var fi: Image = main.fluid.texture().get_image()
+				fi.resize(fi.get_width() * 4, fi.get_height() * 4, Image.INTERPOLATE_NEAREST)
+				fi.save_png(fluid_path)
 			print("saved ", out_path, " ", img.get_size())
 			quit()
 	return false

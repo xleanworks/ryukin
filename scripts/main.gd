@@ -5,17 +5,25 @@ extends Node3D
 ##   tap         -> a splash: fish right next to it startle and dart away, the
 ##                  others are curious and swim over
 ##   double tap  -> drop food: it floats, then sinks with a wobble; fish gulp it
-##   drag        -> ripples (faster drags make bigger waves) and a swirl in the
-##                  water that bends fins, bubbles, motes and petals
+##   drag        -> anywhere on screen: stirs the water volume itself (a
+##                  screen-space fluid sim); the view warps like a swirled gel,
+##                  fish, fins, petals, food, bubbles and motes are carried by
+##                  it. Near the top it also ripples the surface.
 ## Gear (top right) -> add/remove fish, water colour, sakura petals on/off.
 ##
 ## The water is a GPU heightfield sim (scripts/water_sim.gd). Its decoded
 ## texture drives the surface mesh and optics, caustics on the fish and the
-## back wall, light shafts and floating petals. A cheap CPU flow field (curl
-## noise + drag swirls) moves everything that drifts.
+## back wall, light shafts and floating petals.
+## The volume is a second, screen-space GPU sim (scripts/fluid_sim.gd): stable
+## fluids (velocity + dye) that touches and fish stir. A full-screen pass
+## (shaders/fluid_post.gdshader) refracts the finished frame through it, and a
+## small CPU readback of it (plus a slow curl-noise current) moves everything
+## that drifts.
 
 const FishScript := preload("res://scripts/fish.gd")
 const WaterSim := preload("res://scripts/water_sim.gd")
+const FluidSim := preload("res://scripts/fluid_sim.gd")
+const POST_SHADER := preload("res://shaders/fluid_post.gdshader")
 const BG_SHADER := preload("res://shaders/background.gdshader")
 const WATER_SHADER := preload("res://shaders/water_surface.gdshader")
 const PETAL_SHADER := preload("res://shaders/petal.gdshader")
@@ -36,6 +44,8 @@ const MAX_FISH := 8
 const SETTINGS_PATH := "user://settings.cfg"
 const RIPPLE_SPEED := 0.7  # world units / s, measured from the sim
 const N_MOTES := 110
+## How strongly things are carried by the touchable fluid (world velocity / fluid velocity).
+const FLUID_CARRY := 1.0
 
 const VARIANT_ORDER := [0, 1, 2, 3, 4]  # white, black telescope, calico, orange, gold
 
@@ -155,8 +165,17 @@ var streams: Array[Vector3] = []
 ## Expanding surface rings mirrored on the CPU so things floating on the water
 ## get pushed outward: (x, z, start time, strength).
 var ripple_events: Array[Vector4] = []
-## Swirls from drags: [centre (Vector3), direction (Vector3), strength, start time].
-var stirs: Array = []
+var fluid: Node
+var post_rect: ColorRect
+var post_mat: ShaderMaterial
+var post_idle_t := 0.0
+## Drag motion gathered between frames, injected into the fluid once per frame.
+var drag_rel := Vector2.ZERO
+var drag_pos := Vector2.ZERO
+var drag_pending := false
+var drag_prev_pos := Vector2.ZERO
+var drag_prev_valid := false
+var fish_prev_sp: Dictionary = {}
 var water_wired: Array[ShaderMaterial] = []
 var water_uniforms := {"surf_y": SURF_Y}
 
@@ -188,6 +207,8 @@ func _ready() -> void:
 	_load_settings()
 	sim = WaterSim.new()
 	add_child(sim)
+	fluid = FluidSim.new()
+	add_child(fluid)
 	_build_environment()
 	_build_tank()
 	_build_petals()
@@ -210,6 +231,7 @@ func _ready() -> void:
 
 	for i in start_fish:
 		add_fish()
+	_build_post()
 	_build_ui()
 	apply_water(water_idx)
 	set_petals(petals_on)
@@ -340,6 +362,7 @@ func _update_layout() -> void:
 	water_mat.set_shader_parameter("glass_x", glass_x)
 	sim.set_rect(Rect2(-glass_x, BACK_Z, glass_x * 2.0, FRONT_Z - BACK_Z))
 	set_water_uniform("water_rect", sim.rect_uniform())
+	fluid.screen_size = vs
 	var bx := clampf(x_lim * 0.8, 0.4, 2.0)
 	streams = [Vector3(-bx, Y_MIN - 0.5, -0.55), Vector3(bx * 0.75, Y_MIN - 0.5, -0.35)]
 
@@ -480,8 +503,8 @@ func play_plip(pitch: float) -> void:
 
 # ------------------------------------------------------------------ flow field
 
-## Slow curl-noise current plus decaying swirls from drags. Divergence free
-## (it is the curl of a scalar potential in the x-y plane) with a weak z part.
+## Slow curl-noise current (divergence free in the x-y plane, weak z part)
+## plus the touchable fluid volume where it is stirred.
 func flow_at(p: Vector3) -> Vector3:
 	var t := now * 0.12
 	# psi = sin(a x + t) cos(b y - t) + 0.6 sin(c x - d y + 1.3 t)
@@ -497,27 +520,31 @@ func flow_at(p: Vector3) -> Vector3:
 	var dpsi_dx := a * c1 * c2 + 0.6 * c * cos(q)
 	var dpsi_dy := -b * s1 * s2 - 0.6 * d * cos(q)
 	var v := Vector3(dpsi_dy, -dpsi_dx, 0.3 * sin(p.x * 0.7 + p.y * 0.5 + t * 1.7)) * 0.035
-	for s in stirs:
-		var age: float = now - s[3]
-		var k: float = s[2] * exp(-age * 0.9)
-		var r: Vector3 = p - s[0]
-		r.z *= 0.5
-		var d2 := r.length_squared()
-		var g := exp(-d2 / 0.5)
-		if g < 0.003:
-			continue
-		var dir: Vector3 = s[1]
-		# A jet along the drag plus a pair of eddies either side of it.
-		var side := signf(dir.x * r.y - dir.y * r.x)
-		var tang := Vector3(-r.y, r.x, 0.0) * side
-		v += (dir * g + tang * g * 1.6) * k
-	return v
+	return v + fluid_at(p) * FLUID_CARRY
 
 
-func add_stir(p: Vector3, dir: Vector3, strength: float) -> void:
-	stirs.append([p, dir, strength, now])
-	if stirs.size() > 12:
-		stirs.pop_front()
+## World units per screen pixel at the depth of p.
+func _world_per_px(p: Vector3) -> float:
+	var vs := get_viewport().get_visible_rect().size
+	var dist := maxf(camera.position.z - p.z, 0.5)
+	var half_h := dist * tan(deg_to_rad(camera.fov) * 0.5)
+	return 2.0 * half_h / maxf(vs.y, 1.0)
+
+
+## Fluid at world point p: xyz = world velocity, w = curl (1/s, world, +z = counter-clockwise).
+func fluid_sample(p: Vector3) -> Vector4:
+	if camera.is_position_behind(p):
+		return Vector4.ZERO
+	var vs := get_viewport().get_visible_rect().size
+	var sp := camera.unproject_position(p)
+	var f: Vector3 = fluid.sample(sp / vs)
+	var k := _world_per_px(p)
+	return Vector4(f.x * k, -f.y * k, 0.0, -f.z)
+
+
+func fluid_at(p: Vector3) -> Vector3:
+	var f := fluid_sample(p)
+	return Vector3(f.x, f.y, f.z)
 
 
 # ------------------------------------------------------------------ fish API
@@ -648,7 +675,11 @@ func _unhandled_input(e: InputEvent) -> void:
 func tap(sp: Vector2) -> void:
 	var w := screen_to_world(sp, 0.0)
 	var p := clamp_inside(w, 0.0)
-	splash_surface(w.x, 0.0, 0.07, -0.5)
+	# The water volume itself: a radial push, a little swirl and a gel bump.
+	fluid.splat(sp, Vector2.ZERO, 110.0, 1100.0, 380.0 * (1.0 if randf() < 0.5 else -1.0), 1.0)
+	# The surface only feels taps near the top (the closer, the bigger).
+	var top := surface_weight(w)
+	splash_surface(w.x, 0.0, 0.07, -0.5 * maxf(top, 0.3))
 	for f in fish:
 		var d: float = f.position.distance_to(p)
 		if d < 0.85 * f.size + 0.35:
@@ -683,34 +714,73 @@ func drop_food(sp: Vector2) -> void:
 
 
 func drag_at(sp: Vector2, rel: Vector2) -> void:
+	# The fluid gets every bit of motion (gathered, injected once per frame).
+	drag_rel += rel
+	drag_pos = sp
+	drag_pending = true
 	if drag_emit_t > 0.0:
 		return
 	drag_emit_t = 0.033
 	var w := screen_to_world(sp, 0.0)
-	# Faster drags make bigger waves.
+	# Near the top the drag also ripples the surface; faster drags make bigger waves.
 	var spd := clampf(rel.length() / 30.0, 0.15, 2.0)
-	var sz := -0.15
-	sim.splash(w.x, sz, 0.05 + 0.02 * spd, -0.07 * spd)
-	add_ripple_event(w.x, sz, 0.25 * spd)
-	var dir := Vector3(rel.x, -rel.y, 0).normalized()
-	if stirs.is_empty() or now - stirs[-1][3] > 0.12:
-		add_stir(clamp_inside(w, -0.3), dir, 0.18 * spd)
+	var top := surface_weight(w)
+	if top > 0.02:
+		var sz := -0.15
+		sim.splash(w.x, sz, 0.05 + 0.02 * spd, -0.07 * spd * top)
+		add_ripple_event(w.x, sz, 0.25 * spd * top)
+	if rings.size() < 6 and randf() < 0.35:
 		_spawn_ring(screen_to_world(sp, 0.6), 0.6)
-	var push := dir * 0.25
-	for p in petals:
-		if p.floating:
-			continue
-		var d: float = p.node.position.distance_to(w)
-		if d < 0.6:
-			p.vel += (push + (p.node.position - w).normalized() * 0.15) * (1.0 - d / 0.6)
-			p.spin += randf_range(-1.5, 1.5)
-	# Gentle ripples make fish curious.
+	# Gentle stirring makes fish curious.
 	if curious_t <= 0.0:
 		curious_t = 0.8
 		var cp := clamp_inside(w, 0.1)
 		for f in fish:
 			if f.position.distance_to(cp) < 2.6:
 				f.curious(cp)
+
+
+## 1 right under the surface, fading to 0 about 1.6 units below it.
+func surface_weight(w: Vector3) -> float:
+	return clampf(1.0 - (SURF_Y - 0.35 - w.y) / 1.6, 0.0, 1.0)
+
+
+## Turns the drag gathered this frame into fluid splats along the finger path.
+func _inject_drag(dt: float) -> void:
+	if not drag_pending:
+		if not is_down:
+			drag_prev_valid = false
+		return
+	drag_pending = false
+	var v := drag_rel / maxf(dt, 1.0 / 120.0)
+	v = v.limit_length(4200.0)
+	var spd := v.length()
+	var from := drag_pos - drag_rel
+	if drag_prev_valid and drag_prev_pos.distance_to(drag_pos) < 400.0:
+		from = drag_prev_pos
+	drag_rel = Vector2.ZERO
+	drag_prev_pos = drag_pos
+	drag_prev_valid = true
+	var dye := clampf(spd / 2200.0, 0.05, 0.55)
+	var n := clampi(int(from.distance_to(drag_pos) / 60.0) + 1, 1, 3)
+	for i in n:
+		var p := from.lerp(drag_pos, float(i + 1) / n)
+		fluid.splat(p, v * 0.3 / n, 70.0, 0.0, 0.0, dye / n)
+
+
+## Each fish drags a weak wake of water behind it.
+func _inject_fish_wakes(dt: float) -> void:
+	var vs := get_viewport().get_visible_rect().size
+	for f in fish:
+		var tail: Vector3 = f.position - f.heading() * 0.3 * f.size
+		var sp := camera.unproject_position(tail)
+		var id: int = f.get_instance_id()
+		if fish_prev_sp.has(id):
+			var v: Vector2 = (sp - fish_prev_sp[id]) / maxf(dt, 0.001)
+			var rad: float = 0.25 * f.size / _world_per_px(tail)
+			if sp.x > -rad and sp.y > -rad and sp.x < vs.x + rad and sp.y < vs.y + rad:
+				fluid.splat(sp, v.limit_length(900.0) * 0.05, rad)
+		fish_prev_sp[id] = sp
 
 
 func splash_surface(x: float, z: float, radius: float, strength: float) -> void:
@@ -779,7 +849,9 @@ func _process(dt: float) -> void:
 	now += dt
 	drag_emit_t -= dt
 	curious_t -= dt
-	stirs = stirs.filter(func(s): return now - s[3] < 5.0)
+	_inject_drag(dt)
+	_inject_fish_wakes(dt)
+	_update_post(dt)
 	ripple_events = ripple_events.filter(func(e): return now - e.z < 3.5)
 
 	for f in fish:
@@ -805,6 +877,7 @@ func _process(dt: float) -> void:
 			pel.float_t -= dt
 			var push := ripple_push(pos.x, pos.z)
 			pel.drift += Vector3(push.x, 0, push.y) * dt * 0.6
+			pel.drift.x += fluid_at(pos).x * dt * 2.0
 			pel.drift *= pow(0.3, dt)
 			pos += pel.drift * dt
 			pos.y = SURF_Y - 0.025 + sin(pel.ph * 3.0) * 0.004
@@ -815,6 +888,7 @@ func _process(dt: float) -> void:
 			var fl := flow_at(pos)
 			pos.y -= pel.vel * dt
 			pos.x += (sin(pel.ph * 2.3) * 0.07 + fl.x * 0.7) * dt
+			pos.y += fl.y * 0.7 * dt
 			pos.z += (cos(pel.ph * 1.7) * 0.03 + fl.z * 0.7) * dt
 			pel.node.rotate(Vector3(0.3, 1, 0.2).normalized(), dt * 1.5)
 		pos.x = clampf(pos.x, -x_lim - 0.2, x_lim + 0.2)
@@ -847,6 +921,7 @@ func _process(dt: float) -> void:
 		var fl := flow_at(bp)
 		bp.y += b.vel * dt
 		bp.x += (sin(b.ph * 7.0) * 0.09 + fl.x) * dt
+		bp.y += fl.y * 0.6 * dt
 		bp.z += (cos(b.ph * 5.3) * 0.04 + fl.z) * dt
 		b.node.position = bp
 		# Bubbles grow a little as the pressure drops on the way up.
@@ -870,6 +945,7 @@ func _process(dt: float) -> void:
 			if p.floating:
 				var push := ripple_push(pp.x, pp.z)
 				p.vel += Vector3(push.x, 0, push.y) * dt * 0.8
+				p.vel.x += fluid_at(pp).x * dt * 2.0
 				p.vel.x += sin(p.ph * 0.3) * 0.01 * dt
 				p.vel *= pow(0.5, dt)
 				pp.x += p.vel.x * dt
@@ -891,6 +967,9 @@ func _process(dt: float) -> void:
 				var fl := flow_at(pp)
 				p.vel.y = lerpf(p.vel.y, fall, dt * 0.5)
 				p.vel.x = lerpf(p.vel.x, fl.x * 1.5, dt * 0.8)
+				p.vel.y += fl.y * dt * 2.5
+				# Swirling water spins the petal faster.
+				p.spin += fluid_sample(pp).w * dt * 0.6
 				p.vel.z = lerpf(p.vel.z, fl.z * 1.5, dt * 0.8)
 				pp += p.vel * dt
 				pp.x += sin(p.ph * 0.9) * 0.05 * dt
@@ -912,6 +991,7 @@ func _process(dt: float) -> void:
 		var fl := flow_at(mp)
 		mote_ph[i] += dt
 		mp += (fl * 1.2 + Vector3(sin(mote_ph[i] * 0.4) * 0.01, 0.006, 0.0)) * dt
+		mp.y = maxf(mp.y, Y_MIN - 0.75)
 		if mp.y > SURF_Y - 0.04:
 			mp.y = Y_MIN - 0.6
 		elif mp.y < Y_MIN - 0.7:
@@ -936,6 +1016,34 @@ func _process(dt: float) -> void:
 
 	if hint_label and now > 7.0 and hint_label.modulate.a > 0.0:
 		hint_label.modulate.a = maxf(0.0, hint_label.modulate.a - dt * 0.5)
+
+
+# ------------------------------------------------------------------ fluid view
+
+func _build_post() -> void:
+	# Full-screen refraction of the finished 3D frame through the fluid. It sits
+	# under the UI layer, and is hidden whenever the fluid is still (zero cost).
+	var layer := CanvasLayer.new()
+	layer.layer = 1
+	add_child(layer)
+	post_mat = ShaderMaterial.new()
+	post_mat.shader = POST_SHADER
+	post_mat.set_shader_parameter("fluid", fluid.texture())
+	post_mat.set_shader_parameter("fluid_texel", Vector2(1.0 / FluidSim.RES.x, 1.0 / FluidSim.RES.y))
+	post_rect = ColorRect.new()
+	post_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	post_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	post_rect.material = post_mat
+	post_rect.visible = false
+	layer.add_child(post_rect)
+
+
+func _update_post(dt: float) -> void:
+	if fluid.active() or not fluid.readback_ok:
+		post_idle_t = 0.0
+	else:
+		post_idle_t += dt
+	post_rect.visible = post_idle_t < 0.5
 
 
 # ------------------------------------------------------------------ settings
@@ -965,6 +1073,10 @@ func apply_water(i: int) -> void:
 	rays_mat.set_shader_parameter("strength", 0.35 if night else 1.0)
 	mote_mat.set_shader_parameter("light_color", light)
 	mote_mat.set_shader_parameter("night", 1.0 if night else 0.0)
+	# The gel catches moonlight at night: cooler, softer rim.
+	post_mat.set_shader_parameter("spec_color", Color(0.62, 0.72, 1.0) if night else Color(1.0, 0.99, 0.96))
+	post_mat.set_shader_parameter("spec", 0.35 if night else 0.45)
+	post_mat.set_shader_parameter("tint", Color(0.8, 0.86, 1.0) if night else (w.top as Color).lerp(Color.WHITE, 0.4))
 	# Caustic light: warm white by day, dim moonlight blue at night.
 	set_water_uniform("caustic_tint",
 		Vector4(0.55, 0.7, 1.0, 0.6) if night else Vector4(1.0, 0.98, 0.93, 1.0))
@@ -1113,7 +1225,7 @@ func _build_ui() -> void:
 	vb.add_child(close)
 
 	hint_label = Label.new()
-	hint_label.text = "Tap to splash  ·  Double-tap to feed  ·  Drag to ripple"
+	hint_label.text = "Tap to splash  ·  Double-tap to feed  ·  Drag to swirl"
 	hint_label.add_theme_font_size_override("font_size", 34)
 	hint_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.9))
 	hint_label.add_theme_color_override("font_shadow_color", Color(0.3, 0.3, 0.5, 0.35))

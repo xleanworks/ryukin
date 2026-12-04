@@ -12,9 +12,9 @@ model assets.
 
 | Gesture | What happens |
 |---|---|
-| Tap | Every fish swims toward your finger for a few seconds |
+| Tap | A push and a little swirl in the water; fish right next to it startle, the rest come to look. Taps near the top splash the surface |
 | Double tap | Drops a pinch of food; pellets sink and the fish chase and eat them |
-| Drag | Ripples on the surface plus touch rings; petals get pushed around |
+| Drag (anywhere) | Stirs the water volume itself: the view warps like a swirled gel, and fish, fins, petals, food, bubbles and motes are carried by the flow. Near the top it also ripples the surface |
 | Gear (top right) | Add/remove fish (1-8), water colour (Lavender, Sky, Mint, Peach, Night), sakura petals on/off |
 
 Settings persist in `user://settings.cfg`.
@@ -25,6 +25,9 @@ Settings persist in `user://settings.cfg`.
 main.tscn                 root Node3D → scripts/main.gd
 scripts/main.gd           camera, lights, tank, water, petals, bubbles, food, input, settings UI
 scripts/fish.gd           procedural ArrayMesh fish + steering AI
+scripts/water_sim.gd      GPU surface heightfield (ripples, caustics)
+scripts/fluid_sim.gd      GPU screen-space stable fluids (the touchable volume) + CPU readback
+shaders/fluid_*.gdshader  fluid passes (advect, jacobi, project, dye, copy, out, down) and the post warp
 shaders/fish_body.gdshader  pearl fresnel, iridescence, procedural overlapping scales, rim, caustics, swim wave
 shaders/fish_fin.gdshader   translucent fins, procedural forked rays, feathered edge, flutter, cull_disabled
 shaders/water_surface.gdshader  swell + 8 expanding touch/bubble ripples
@@ -32,6 +35,7 @@ shaders/background.gdshader     screen-space lavender gradient, light shafts, ca
 shaders/petal.gdshader          procedural sakura petal / five-petal flower
 shaders/bubble.gdshader, ring.gdshader, glass.gdshader
 tools/capture.gd          screenshot helper (excluded from exports)
+tools/shoot.sh, tools/fluid_round.sh, tools/sheet.py   screenshot runs and contact sheets
 export_presets.cfg        "Web" (no threads) and "Android" (debug-signed APK, no gradle)
 .github/workflows/build.yml  CI: Web → GitHub Pages, APK → artifact + release "latest"
 ```
@@ -54,6 +58,62 @@ Motion: wander, food and finger steering with real 3D yaw/pitch turns, banking
 separation from other fish, and a hard clamp to the tank bounds. Tail-beat
 frequency and amplitude follow speed.
 
+## The water
+
+Two GPU simulations, both plain `canvas_item` shaders on `ColorRect`s inside
+small `SubViewport`s, with 16-bit fixed point packed into RGBA8 (two bytes per
+value), so they need no float render targets and run on GL Compatibility / WebGL2.
+
+### Surface (`water_sim.gd`)
+
+A 128×96 wave-equation heightfield over the water surface, ping-ponged one step
+per frame. A decode pass turns it into slope, height and a caustic focus term
+(the Jacobian of refracted rays). It drives the surface mesh and its optics, the
+caustics on the fish and back wall, the light shafts and floating petals.
+Splashes come from taps and drags near the top, landing petals and food, bubbles
+popping and fish gulping at the surface.
+
+### The volume you can touch (`fluid_sim.gd`)
+
+A 96×160 portrait **screen-space stable-fluids** sim covering the whole view
+through the glass. Each frame is a chain of passes. Every pass is a SubViewport
+nested inside the next, so Godot renders the innermost first. A pass that reads
+a *later* pass sees that pass's previous frame, which gives the ping-pong:
+
+1. **advect**: semi-Lagrangian self-advection of velocity (manual bilinear on the packed data),
+   light viscosity (kills grid noise), **vorticity confinement** (keeps the swirls curling),
+   splats, damping (settles in ~2.5 s), no-flow walls.
+2. **10 Jacobi** pressure iterations (the divergence is recomputed in each pass, and the first
+   warm-starts from last frame's pressure).
+3. **project**: subtract grad p. This is the velocity state.
+4. **dye** advect + splat + fade, then a copy (a target cannot read itself).
+5. **out**: filterable RGBA8 with RG velocity, B curl, A dye.
+6. **down**: 24×40 box downsample, read back to the CPU every 2nd frame (≈4 KB).
+
+Splats are queued in screen pixels (max 16 per frame, merged beyond that):
+
+- **Drag**: velocity along the finger path (strength follows speed) plus dye.
+- **Tap**: a radial push, a small swirl and a dye "bump".
+- **Fish**: a weak wake at the tail, every frame.
+
+**Visuals** (`fluid_post.gdshader`): a full-screen `CanvasLayer` pass under the UI reads
+`hint_screen_texture`, so it refracts the *finished* frame, including fish, fins, petals,
+motes, shafts and caustics. The dye is treated as lens thickness: its smooth
+gradient bends the view, and velocity smears and curl twists it. Where the bend is
+strongest the R/G/B channels split slightly, and steep edges facing the light get a
+thin specular rim (cool moonlight in Night). Dead zones mean a still sim passes
+the frame through untouched, and the pass is hidden whenever the readback says
+the water is calm, so it costs nothing at rest.
+
+**Coupling** (`main.gd` `flow_at()` / `fluid_sample()`): a world point is
+projected to the screen, the CPU copy is sampled bilinearly, and pixels/s are
+converted to world units at that depth. That flow, plus a slow curl-noise current,
+carries petals (including floating ones), sinking and floating food, bubbles and
+motes. Fish get shoved with a little inertia, swung nose-downstream and
+pitched/rolled by the curl, then their own steering recovers. Fins and tails get
+the flow through the fin shader's `flow` uniform. Startle (tap next to a fish) and
+curiosity (gentle stirring) are unchanged.
+
 ## Run locally
 
 Open the folder in Godot 4.3 and press Play. To grab a screenshot headlessly:
@@ -63,6 +123,9 @@ xvfb-run -a -s "-screen 0 1200x2000x24" godot --path . --rendering-driver opengl
   --resolution 540x960 --script res://tools/capture.gd -- \
   --out=/tmp/shot.png --wait=3 --scenario=default
 # scenarios: default feed ripple settings night many closeup_white closeup_black closeup_calico
+#            swirl night_swirl swirl_tap (scripted mid-screen drag loop from t=2.0 to 3.1 s)
+# Add --fixed-fps 30 so scripted timings are in game time on slow software GL;
+# tools/fluid_round.sh <prefix> 1|2|3|sheet does this for the fluid set.
 ```
 
 ## CI / deployment
