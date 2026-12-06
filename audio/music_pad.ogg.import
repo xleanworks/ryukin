@@ -12,7 +12,7 @@ dest_files=["res://.godot/imported/music_pad.ogg-798181ed2dccb9fdab943ad5f155c98
 
 [params]
 
-loop=false
+loop=true
 loop_offset=0
 bpm=0
 beat_count=0

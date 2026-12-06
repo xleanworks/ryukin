@@ -7,7 +7,9 @@ extends SceneTree
 ##            closeup_ripple, swirl, night_swirl, swirl_tap,
 ##            poke (gentle touches on a fish, the last one at wait - 0.25 s),
 ##            hold (finger pressed and held mid-tank from t = 0.8 s),
-##            frenzy (three pinches of food near the fish, racing for it)
+##            frenzy (three pinches of food near the fish, racing for it),
+##            swipe / night_swipe (one fast swipe at t = 2.0-2.18 s),
+##            stir (three circular loops t = 1.5-3.5 s), two_finger (t = 1.8-3.2 s)
 ## The swirl scenarios drag a finger in loops mid-screen from t = 2.0 s to
 ## 3.1 s, so --wait=1.9 is "before", ~3.0 "during", ~3.8 "after" and ~6.5 calm.
 ## --fluid=/path.png also saves the decoded fluid texture.
@@ -97,6 +99,60 @@ func _process(delta: float) -> bool:
 				main.is_down = false
 			if scenario == "swirl_tap" and t > t0 + dur + 0.25 and _once("tap"):
 				main.tap(Vector2(vs.x * 0.35, vs.y * 0.68))
+		"swipe", "night_swipe":
+			# One fast swipe across the tank (0.18 s), finger lifted at the end.
+			if scenario == "night_swipe" and _once("night"):
+				main.apply_water(4)
+			var t0 := 2.0
+			var dur := 0.18
+			if t > t0 and t < t0 + dur:
+				var k := (t - t0) / dur
+				var sp := Vector2(vs.x * (0.12 + 0.76 * k), vs.y * (0.5 - 0.08 * k))
+				if _once("down"):
+					last_sp = sp
+				main.is_down = true
+				main.drag_at(sp, sp - last_sp)
+				last_sp = sp
+			elif t >= t0 + dur and _once("up"):
+				main.is_down = false
+		"stir":
+			# A steady circular stir for 2 s (three loops), then let go.
+			var t0 := 1.5
+			var dur := 2.0
+			if t > t0 and t < t0 + dur:
+				var k := (t - t0) / dur
+				var ang := k * TAU * 3.0
+				var sp := Vector2(vs.x * 0.5, vs.y * 0.52) + Vector2(cos(ang), sin(ang)) * vs.x * 0.24
+				if _once("down"):
+					last_sp = sp
+				main.is_down = true
+				main.drag_at(sp, sp - last_sp)
+				last_sp = sp
+			elif t >= t0 + dur and _once("up"):
+				main.is_down = false
+		"two_finger":
+			# Two fingers circling in opposite directions (finger 0 + finger 1).
+			var t0 := 1.8
+			var dur := 1.4
+			if t > t0 and t < t0 + dur:
+				var k := (t - t0) / dur
+				var ang := k * TAU * 1.5
+				var c0 := Vector2(vs.x * 0.3, vs.y * 0.42)
+				var c1 := Vector2(vs.x * 0.7, vs.y * 0.62)
+				var sp0 := c0 + Vector2(cos(ang), sin(ang)) * vs.x * 0.14
+				var sp1 := c1 + Vector2(cos(-ang + PI), sin(-ang + PI)) * vs.x * 0.14
+				if _once("down"):
+					last_sp = sp0
+					main.finger_down(1, sp1)
+					did["p1"] = sp1
+				main.is_down = true
+				main.drag_at(sp0, sp0 - last_sp)
+				main.finger_move(1, sp1, sp1 - (did["p1"] as Vector2))
+				did["p1"] = sp1
+				last_sp = sp0
+			elif t >= t0 + dur and _once("up"):
+				main.is_down = false
+				main.finger_up(1, did["p1"])
 		"poke":
 			for k in [1.7, 1.0, 0.25]:
 				if t > wait - k and _once("poke%s" % k) and main.fish.size() > 0:

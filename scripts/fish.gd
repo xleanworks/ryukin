@@ -54,6 +54,8 @@ const LOOKS := {
 }
 
 static var _mesh_cache := {}
+## Mesh density (set once before the first fish is built): 1.0 desktop, lower on phones.
+static var detail := 1.0
 
 var variant: int = Variant.WHITE
 var size := 1.0
@@ -690,8 +692,8 @@ static func _build_mesh(v: int) -> ArrayMesh:
 
 	# ---------------- body
 	var body := Surf.new()
-	var NI := 64
-	var NJ := 44
+	var NI := maxi(int(64 * detail), 32)
+	var NJ := maxi(int(44 * detail), 24)
 	var body_f := func(u: float, a: float):
 		var q := _prof(o, u)
 		var ang: float = a * TAU
@@ -742,7 +744,7 @@ static func _build_mesh(v: int) -> ArrayMesh:
 				pz += side * 0.03 * pow(t, 1.5) * sin(s * PI * 5.0 + side + layer)
 				return Vector3(px + tq.x + 0.02, py + by, pz)
 			var tail_uv2 := func(s: float, t: float): return Vector2(t, ph + s * 0.6)
-			fins.grid(36, 26, tail_f, uvst, tail_uv2, _fin_col(0, side, layer))
+			fins.grid(maxi(int(36 * detail), 18), maxi(int(26 * detail), 14), tail_f, uvst, tail_uv2, _fin_col(0, side, layer))
 	# Dorsal: a tall sail.
 	var dorsal_f := func(s: float, t: float):
 		var b := _prof(o, lerpf(0.27, 0.72, s))
@@ -750,7 +752,7 @@ static func _build_mesh(v: int) -> ArrayMesh:
 		var r: float = t * L
 		return Vector3(b.x - r * 0.5 - 0.06 * t * t, b.top - 0.012 + r * 0.86, 0.012 * sin(t * 3.0))
 	var dorsal_uv2 := func(s: float, t: float): return Vector2(t, 0.5 + s)
-	fins.grid(28, 18, dorsal_f, uvst, dorsal_uv2, _fin_col(1, 1.0, 0.0))
+	fins.grid(maxi(int(28 * detail), 14), maxi(int(18 * detail), 10), dorsal_f, uvst, dorsal_uv2, _fin_col(1, 1.0, 0.0))
 	for side in [-1.0, 1.0]:
 		# Anal pair.
 		var anal_f := func(s: float, t: float):

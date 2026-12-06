@@ -17,7 +17,7 @@ const OUT_SHADER := preload("res://shaders/sim_out.gdshader")
 const PATTERN_SHADER := preload("res://shaders/caustic_pattern.gdshader")
 
 const RES := Vector2i(128, 96)
-const PATTERN_RES := 256
+const PATTERN_RES := 160  # was 256; it tiles, and is magnified smoothly anyway
 const STEP_HZ := 60.0
 const MAX_IMP := 16
 const HEIGHT_SCALE := 0.05  # world units per sim unit
@@ -33,6 +33,9 @@ var steps := 0
 var acc := 0.0
 var time := 0.0
 var queue: Array[Vector4] = []
+## The caustic web drifts slowly: render it every `pattern_every` frames.
+var pattern_every := 2
+var frame := 0
 ## World rectangle covered by the sim: x0, z0, width, depth.
 var rect := Rect2(-2.0, -1.6, 4.0, 2.8)
 
@@ -59,6 +62,8 @@ func _ready() -> void:
 	pat_mat = ShaderMaterial.new()
 	pat_mat.shader = PATTERN_SHADER
 	pat_vp = _make_vp(Vector2i(PATTERN_RES, PATTERN_RES), pat_mat)
+	pat_vp.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
+	pat_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	add_child(pat_vp)
 	set_rect(rect)
 
@@ -116,7 +121,10 @@ func splash(x: float, z: float, radius: float, strength: float) -> void:
 
 func _process(dt: float) -> void:
 	time += dt
-	pat_mat.set_shader_parameter("time", time)
+	frame += 1
+	if frame % pattern_every == 0:
+		pat_mat.set_shader_parameter("time", time)
+		pat_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	acc += dt
 	if acc < 1.0 / STEP_HZ * 0.98:
 		return

@@ -34,12 +34,25 @@ swells, distant bubble trickles), a 32 s pentatonic pad, a koto / music-box chim
 D-pentatonic notes, and one-shots: tap plips, food plinks, gulp pops, bubble pops,
 petal ticks, startle swirl, air sip, nibble, UI clicks, plus a drag swish loop.
 
-`scripts/sound.gd` builds the buses in code: Ambience, Music, SFX, **Deep** (lowpass +
-short reverb, for events deep in the tank) and Swish (its lowpass and volume follow
-drag speed, easing out). Events use a 12-voice `AudioStreamPlayer2D` pool placed at the
+The buses live in `default_bus_layout.tres` (loaded by the engine at startup):
+Ambience, Music, SFX, **Deep** (lowpass + short reverb, for events deep in the tank)
+and Swish (its lowpass and volume follow drag speed, easing out), with a hard limiter
+at -1.5 dBFS on Master. Events use a 12-voice `AudioStreamPlayer2D` pool placed at the
 event's screen x (panning), random variant / pitch / volume, and per-kind voice caps and
-minimum gaps. Master has a hard limiter at -1.5 dBFS. Audio starts on the first touch
-(web audio needs a gesture). `tools/render_mix.py out.wav` renders the same mix offline
+minimum gaps. Sound and Music default to on, volume 80 %.
+
+**Web audio.** Browsers unlock audio only after a touch, so the web build shows a small
+"tap for sound" cue until the first tap; the beds start on the press and are re-kicked
+on the release (the release is what counts as a user gesture on Android Chrome).
+Godot 4.3 plays every sound on the web through the browser's own sample playback,
+which mirrors the engine's bus list in JavaScript. **Do not create buses with
+`AudioServer.add_bus()` at runtime:** in 4.3 the web mirror inserts such a bus at the
+wrong index, so Master ends up routed into a loop that never reaches the speakers (this
+was the "no sound" bug). Sample playback ignores bus effects, so on the web the
+reverb / filters are switched off (they would only cost CPU). `tools/audio_check.gd`
+sends a touch in headless mode and prints the buses and players.
+
+`tools/render_mix.py out.wav` renders the same mix offline
 with a scripted 20 s of play and prints peak/RMS (currently about -3.2 dBFS peak,
 -22 dBFS RMS, no clipping).
 

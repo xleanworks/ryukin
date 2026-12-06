@@ -40,7 +40,7 @@ void fragment() {
 		nv += vorticity * vec2(n.y * w, -n.x * w) * 0.5;
 	}
 	vec2 px = uv / texel;
-	for (int i = 0; i < 16; i++) {
+	for (int i = 0; i < 32; i++) {
 		if (i >= splat_n) {
 			break;
 		}

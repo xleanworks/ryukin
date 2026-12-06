@@ -24,7 +24,7 @@ extends Node3D
 ## The volume is a second, screen-space GPU sim (scripts/fluid_sim.gd): stable
 ## fluids (velocity + dye) that touches and fish stir. A full-screen pass
 ## (shaders/fluid_post.gdshader) refracts the finished frame through it, and a
-## small CPU readback of it (plus a slow curl-noise current) moves everything
+## coarse CPU mirror of it (scripts/cpu_fluid.gd, plus a slow curl-noise current) moves everything
 ## that drifts.
 
 const FishScript := preload("res://scripts/fish.gd")
@@ -50,6 +50,7 @@ const FRONT_Z := 1.2
 const FISH_TOP := 0.95  # keep fish centres this far below the surface
 const MAX_FISH := 8
 const SETTINGS_PATH := "user://settings.cfg"
+const SOUND_SETTINGS_REV := 2
 const RIPPLE_SPEED := 0.7  # world units / s, measured from the sim
 const N_MOTES := 110
 ## How strongly things are carried by the touchable fluid (world velocity / fluid velocity).
@@ -107,6 +108,7 @@ class Petal:
 	var float_t := 0.0
 	var forever := false
 	var kind := 0
+	var lite_hidden := false  # skipped on Low quality
 
 
 class Ring:
@@ -118,6 +120,17 @@ class Ring:
 
 ## Touch feedback drawn in screen space: a soft ring under the finger, a glow
 ## while holding, and rings that spread from taps.
+## One finger stirring the water (index 0 = mouse / first touch).
+class Stroke:
+	const RELEASE := 0.55
+	var pos := Vector2.ZERO
+	var last := Vector2.ZERO
+	var vel := Vector2.ZERO
+	var down := true
+	var release_t := 0.0
+	var emit_t := 0.0
+
+
 class TouchFx:
 	extends Control
 
@@ -239,12 +252,9 @@ var fluid: Node
 var post_rect: ColorRect
 var post_mat: ShaderMaterial
 var post_idle_t := 0.0
+var pulses: Array[Vector4] = []
 ## Drag motion gathered between frames, injected into the fluid once per frame.
-var drag_rel := Vector2.ZERO
-var drag_pos := Vector2.ZERO
-var drag_pending := false
-var drag_prev_pos := Vector2.ZERO
-var drag_prev_valid := false
+var strokes := {}  # finger index -> Stroke
 var fish_prev_sp: Dictionary = {}
 var water_wired: Array[ShaderMaterial] = []
 var water_uniforms := {"surf_y": SURF_Y}
@@ -255,7 +265,6 @@ var dragging := false
 var press_pos := Vector2.ZERO
 var last_tap_time := -10.0
 var last_tap_pos := Vector2.ZERO
-var drag_emit_t := 0.0
 var curious_t := 0.0
 var press_t := 0.0        # time of the last press
 var finger_sp := Vector2.ZERO
@@ -283,6 +292,26 @@ var petal_toggle: Button
 var hint_label: Label
 var feed_hint: Label
 var settings_open := false
+var audio_kicks := 0
+var sound_cue: Label
+# quality
+const QUALITY_NAMES := ["Auto", "High", "Low"]
+var quality_mode := 0          # 0 Auto, 1 High, 2 Low (saved)
+var tier := 1                  # what runs now: 1 high, 0 low
+var is_mobile := OS.has_feature("mobile") or OS.has_feature("web_android") or OS.has_feature("web_ios")
+var auto_samples: Array[float] = []
+var auto_checks := 0
+var n_motes_live := N_MOTES
+var mote_frame := 0
+var quality_button: Button
+var fps_toggle: Button
+var fps_on := false
+var fps_label: Label
+var fps_t := 0.0
+var fps_frames := 0
+var fps_worst := 0.0
+var touch_ids := {}            # screen-touch index -> position (multi-touch)
+var last_three_t := -10.0
 var settings_tween: Tween
 var sound_toggle: Button
 var music_toggle: Button
@@ -293,6 +322,8 @@ var volume_slider: HSlider
 func _ready() -> void:
 	randomize()
 	_load_settings()
+	# Phones get lighter fish meshes (the swim waves run per vertex).
+	FishScript.detail = 0.68 if is_mobile else 1.0
 	sim = WaterSim.new()
 	add_child(sim)
 	fluid = FluidSim.new()
@@ -323,6 +354,8 @@ func _ready() -> void:
 	_build_ui()
 	apply_water(water_idx)
 	set_petals(petals_on)
+	_apply_tier(0 if quality_mode == 2 else 1)
+	set_fps_overlay(fps_on)
 
 
 ## Hands the sim textures to a material that includes water_common.gdshaderinc.
@@ -744,10 +777,37 @@ func screen_to_world(sp: Vector2, plane_z: float = 0.0) -> Vector3:
 ## Web audio needs a user gesture: start the sound on the very first touch
 ## (including touches that land on the UI).
 func _input(e: InputEvent) -> void:
-	if snd and not snd.started:
-		if (e is InputEventMouseButton and e.pressed) or (e is InputEventScreenTouch and e.pressed) \
-				or (e is InputEventKey and e.pressed):
-			snd.start()
+	# Every finger is tracked; finger 0 also arrives as the emulated mouse
+	# (taps, holds, double taps, UI). Extra fingers each stir the water.
+	if e is InputEventScreenTouch:
+		if e.pressed:
+			touch_ids[e.index] = e.position
+			if touch_ids.size() >= 3 and now - last_three_t > 0.6:
+				last_three_t = now
+				set_fps_overlay(not fps_on)
+			if e.index > 0 and not settings_open:
+				finger_down(e.index, e.position)
+		else:
+			touch_ids.erase(e.index)
+			if e.index > 0:
+				finger_up(e.index, e.position)
+	elif e is InputEventScreenDrag:
+		touch_ids[e.index] = e.position
+		if e.index > 0 and not settings_open:
+			finger_move(e.index, e.position, e.relative)
+	if snd == null:
+		return
+	var is_press: bool = (e is InputEventMouseButton or e is InputEventScreenTouch or e is InputEventKey) and e.pressed
+	var is_release: bool = (e is InputEventMouseButton or e is InputEventScreenTouch or e is InputEventKey) and not e.pressed
+	if is_press and not snd.started:
+		snd.start()
+	elif is_release and audio_kicks < 3:
+		# The browser unlocks audio on the release; make sure the beds run.
+		audio_kicks += 1
+		snd.start()
+		if audio_kicks == 1:
+			_hide_sound_cue()
+			print(snd.debug_state())
 
 
 func _unhandled_input(e: InputEvent) -> void:
@@ -834,9 +894,11 @@ func tap(sp: Vector2, strength := 1.0) -> void:
 	var dir := Vector2(cos(ang), sin(ang))
 	var perp := Vector2(-dir.y, dir.x)
 	var r := 95.0 + 35.0 * strength
-	fluid.splat(sp, dir * 900.0 * strength, r, 1100.0 * strength, 0.0, 1.1 * strength)
+	fluid.splat(sp, dir * 700.0 * strength, r, 1400.0 * strength, 0.0, 1.0 * strength)
 	fluid.splat(sp + perp * r * 0.55, Vector2.ZERO, r * 0.7, 0.0, 1500.0 * strength, 0.25)
 	fluid.splat(sp - perp * r * 0.55, Vector2.ZERO, r * 0.7, 0.0, -1500.0 * strength, 0.25)
+	# ...and a clean radial pulse: a refraction ring racing outward.
+	add_pulse(sp, lerpf(0.6, 1.0, strength))
 	# The surface feels every tap, more the closer it is to the top.
 	var top := surface_weight(w)
 	splash_surface(w.x, 0.0, 0.07 + 0.03 * strength, -(0.35 + 0.35 * strength) * maxf(top, 0.35))
@@ -898,15 +960,52 @@ func drop_food(sp: Vector2) -> void:
 		_save_settings()
 
 
+## Finger 0 (mouse / first touch) moved: stir along its path.
 func drag_at(sp: Vector2, rel: Vector2) -> void:
-	# The fluid gets every bit of motion (gathered, injected once per frame).
-	drag_rel += rel
-	drag_pos = sp
-	drag_pending = true
+	var st: Stroke = strokes.get(0)
+	if st == null or not st.down:
+		st = Stroke.new()
+		st.last = sp - rel
+		strokes[0] = st
+	st.pos = sp
+	_drag_effects(sp, rel)
+
+
+## Extra fingers (multi-touch): each one is its own source.
+func finger_down(i: int, sp: Vector2) -> void:
+	var st := Stroke.new()
+	st.pos = sp
+	st.last = sp
+	strokes[i] = st
+	touch_fx.ring(sp, 70.0, 0.45, 0.4)
+
+
+func finger_move(i: int, sp: Vector2, rel: Vector2) -> void:
+	var st: Stroke = strokes.get(i)
+	if st == null or not st.down:
+		finger_down(i, sp - rel)
+		st = strokes[i]
+	st.pos = sp
+	_drag_effects(sp, rel, i)
+
+
+func finger_up(i: int, _sp: Vector2) -> void:
+	var st: Stroke = strokes.get(i)
+	if st != null and st.down:
+		st.down = false
+		st.release_t = Stroke.RELEASE
+
+
+## Side effects of a moving finger: swish sound, surface ripples near the top,
+## the odd ring, curious fish.
+func _drag_effects(sp: Vector2, rel: Vector2, i := 0) -> void:
 	snd.drag(clampf(rel.length() / 55.0, 0.0, 1.0))
-	if drag_emit_t > 0.0:
+	var st: Stroke = strokes.get(i)
+	if st == null:
 		return
-	drag_emit_t = 0.033
+	if st.emit_t > 0.0:
+		return
+	st.emit_t = 0.033
 	var w := screen_to_world(sp, 0.0)
 	# Near the top the drag also ripples the surface; faster drags make bigger waves.
 	var spd := clampf(rel.length() / 30.0, 0.15, 2.0)
@@ -915,7 +1014,7 @@ func drag_at(sp: Vector2, rel: Vector2) -> void:
 		var sz := -0.15
 		sim.splash(w.x, sz, 0.05 + 0.02 * spd, -0.07 * spd * top)
 		add_ripple_event(w.x, sz, 0.25 * spd * top)
-	if rings.size() < 6 and randf() < 0.35:
+	if rings.size() < 6 and randf() < 0.3:
 		_spawn_ring(screen_to_world(sp, 0.6), 0.6)
 	# Gentle stirring makes fish curious.
 	if curious_t <= 0.0:
@@ -931,27 +1030,52 @@ func surface_weight(w: Vector3) -> float:
 	return clampf(1.0 - (SURF_Y - 0.35 - w.y) / 1.6, 0.0, 1.0)
 
 
-## Turns the drag gathered this frame into fluid splats along the finger path.
-func _inject_drag(dt: float) -> void:
-	if not drag_pending:
-		if not is_down:
-			drag_prev_valid = false
-		return
-	drag_pending = false
-	var v := drag_rel / maxf(dt, 1.0 / 120.0)
-	v = v.limit_length(4200.0)
-	var spd := v.length()
-	var from := drag_pos - drag_rel
-	if drag_prev_valid and drag_prev_pos.distance_to(drag_pos) < 400.0:
-		from = drag_prev_pos
-	drag_rel = Vector2.ZERO
-	drag_prev_pos = drag_pos
-	drag_prev_valid = true
-	var dye := clampf(spd / 2200.0, 0.05, 0.55)
-	var n := clampi(int(from.distance_to(drag_pos) / 60.0) + 1, 1, 3)
-	for i in n:
-		var p := from.lerp(drag_pos, float(i + 1) / n)
-		fluid.splat(p, v * 0.3 / n, 70.0, 0.0, 0.0, dye / n)
+## Every frame, each finger's path since the last frame is laid into the fluid
+## as a chain of overlapping splats (so a fast swipe leaves a continuous
+## ribbon, never dots), with a smoothed velocity so the push follows the finger
+## without lag. A lifted finger keeps "coasting" for a moment along its last
+## direction, slowing down: the flow carries on after the release, then settles.
+func _inject_strokes(dt: float) -> void:
+	var st0: Stroke = strokes.get(0)
+	if st0 != null and st0.down and not is_down:
+		st0.down = false
+		st0.release_t = Stroke.RELEASE
+	var gone := []
+	for id in strokes:
+		var st: Stroke = strokes[id]
+		st.emit_t -= dt
+		if st.down:
+			var seg := st.pos - st.last
+			var L := seg.length()
+			if L > 400.0:
+				st.last = st.pos  # a jump (new touch), not a stroke
+				continue
+			var v_now := seg / maxf(dt, 1.0 / 120.0)
+			st.vel = st.vel.lerp(v_now, 1.0 - exp(-dt * 30.0)).limit_length(4500.0)
+			if L > 0.75:
+				var r := 62.0 + clampf(st.vel.length() / 60.0, 0.0, 26.0)
+				var n := clampi(int(ceil(L / (r * 0.4))), 1, 10)
+				var k := clampf((L / n) / r, 0.2, 1.0)
+				var dye := clampf(st.vel.length() / 2400.0, 0.05, 0.5) * k * 0.85
+				for j in n:
+					var p := st.last.lerp(st.pos, float(j + 1) / n)
+					fluid.splat(p, st.vel * 0.36 * k, r, 0.0, 0.0, dye)
+			st.last = st.pos
+		else:
+			st.release_t -= dt
+			if st.release_t <= 0.0 or st.vel.length() < 40.0:
+				gone.append(id)
+				continue
+			var fall := st.release_t / Stroke.RELEASE
+			st.vel *= exp(-dt * 4.0)
+			var p0 := st.pos
+			st.pos += st.vel * dt
+			var L2 := p0.distance_to(st.pos)
+			var r2 := 70.0
+			var k2 := clampf(L2 / r2, 0.15, 1.0)
+			fluid.splat(st.pos, st.vel * 0.3 * k2 * fall, r2, 0.0, 0.0, 0.04 * fall)
+	for id in gone:
+		strokes.erase(id)
 
 
 ## Each fish drags a weak wake of water behind it.
@@ -1031,11 +1155,12 @@ func _spawn_bubble(p: Vector3, radius: float) -> void:
 # ------------------------------------------------------------------ update
 
 func _process(dt: float) -> void:
+	_update_quality(dt)
+	_update_fps(dt)
 	dt = minf(dt, 0.05)
 	now += dt
-	drag_emit_t -= dt
 	curious_t -= dt
-	_inject_drag(dt)
+	_inject_strokes(dt)
 	_inject_fish_wakes(dt)
 	_update_hold(dt)
 	_update_post(dt)
@@ -1163,6 +1288,8 @@ func _process(dt: float) -> void:
 	# Petals and flowers.
 	if petals_on:
 		for p in petals:
+			if p.lite_hidden:
+				continue
 			p.ph += dt
 			var pp: Vector3 = p.node.position
 			if p.floating:
@@ -1208,12 +1335,16 @@ func _process(dt: float) -> void:
 					_reset_petal(p, false)
 
 	# Suspended motes drift with the current.
+	# (Low quality: fewer motes, half of them moved each frame.)
 	var mm := motes.multimesh
-	for i in N_MOTES:
+	mote_frame += 1
+	var mstep := 1 if tier == 1 else 2
+	var mdt := dt * mstep
+	for i in range(mote_frame % mstep, n_motes_live, mstep):
 		var mp := mote_pos[i]
 		var fl := flow_at(mp)
-		mote_ph[i] += dt
-		mp += (fl * 1.2 + Vector3(sin(mote_ph[i] * 0.4) * 0.01, 0.006, 0.0)) * dt
+		mote_ph[i] += mdt
+		mp += (fl * 1.2 + Vector3(sin(mote_ph[i] * 0.4) * 0.01, 0.006, 0.0)) * mdt
 		mp.y = maxf(mp.y, Y_MIN - 0.75)
 		if mp.y > SURF_Y - 0.04:
 			mp.y = Y_MIN - 0.6
@@ -1307,6 +1438,21 @@ func _build_post() -> void:
 	post_mat.shader = POST_SHADER
 	post_mat.set_shader_parameter("fluid", fluid.texture())
 	post_mat.set_shader_parameter("fluid_texel", Vector2(1.0 / FluidSim.RES.x, 1.0 / FluidSim.RES.y))
+	# Fine, tileable noise for the flow-map wisps.
+	var nt := NoiseTexture2D.new()
+	nt.width = 256
+	nt.height = 256
+	nt.seamless = true
+	var fn := FastNoiseLite.new()
+	fn.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	fn.frequency = 0.02
+	fn.fractal_octaves = 3
+	nt.noise = fn
+	# As a normal map, RG is the noise gradient: filaments with a direction.
+	nt.as_normal_map = true
+	nt.bump_strength = 6.0
+	post_mat.set_shader_parameter("noise_tex", nt)
+	_push_pulses()
 	post_rect = ColorRect.new()
 	post_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	post_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1324,11 +1470,128 @@ func _build_post() -> void:
 
 
 func _update_post(dt: float) -> void:
-	if fluid.active() or not fluid.readback_ok:
-		post_idle_t = 0.0
+	# Only drawn while the water is visibly disturbed: the calm view is the
+	# untouched 3D frame (no warp, no screen copy).
+	var on: bool = fluid.visible_now()
+	post_idle_t = 0.0 if on else post_idle_t + dt
+	if post_rect.visible != on:
+		post_rect.visible = on
+	if on:
+		post_mat.set_shader_parameter("flow_time", now)
+		_push_pulses()
+
+
+## Tap pulses for the post pass: (uv, age, strength), at most four at a time.
+func add_pulse(sp: Vector2, strength: float) -> void:
+	var vs := get_viewport().get_visible_rect().size
+	pulses.append(Vector4(sp.x / vs.x, sp.y / vs.y, now, strength))
+	if pulses.size() > 4:
+		pulses.pop_front()
+
+
+func _push_pulses() -> void:
+	var arr := PackedVector4Array()
+	arr.resize(4)
+	for i in 4:
+		arr[i] = Vector4(0, 0, -1, 0)
+	var keep: Array[Vector4] = []
+	for i in pulses.size():
+		var p: Vector4 = pulses[i]
+		var age := now - p.z
+		if age < 1.5:
+			keep.append(p)
+			arr[keep.size() - 1] = Vector4(p.x, p.y, age, p.w)
+	pulses = keep
+	post_mat.set_shader_parameter("pulses", arr)
+
+
+# ------------------------------------------------------------------ quality
+
+## High / Low. Low: lower 3D resolution, no MSAA, fewer motes and petals,
+## caustic web redrawn less often, fluid stepped at half rate.
+func _apply_tier(t: int) -> void:
+	tier = t
+	var vp := get_viewport()
+	var high := t == 1
+	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR
+	if is_mobile:
+		vp.scaling_3d_scale = 0.8 if high else 0.6
 	else:
-		post_idle_t += dt
-	post_rect.visible = post_idle_t < 0.5
+		vp.scaling_3d_scale = 1.0 if high else 0.7
+	vp.msaa_3d = Viewport.MSAA_2X if high else Viewport.MSAA_DISABLED
+	n_motes_live = N_MOTES if high else 44
+	if motes:
+		motes.multimesh.visible_instance_count = n_motes_live
+	sim.pattern_every = 2 if high else 4
+	fluid.gpu_every = 1 if high else 2
+	fluid.cpu_every = 2 if high else 3
+	post_mat.set_shader_parameter("wisp", 1.0 if high else 0.6)
+	for i in petals.size():
+		petals[i].lite_hidden = not high and i % 2 == 1
+		petals[i].node.visible = petals_on and not petals[i].lite_hidden
+	_refresh_quality_button()
+
+
+## For tools/perf.gd: "high" / "low" / "auto".
+func set_quality(q: String) -> void:
+	quality_mode = {"auto": 0, "high": 1, "low": 2}.get(q, 0)
+	auto_samples.clear()
+	_apply_tier(0 if quality_mode == 2 else 1)
+
+
+## Auto: watch the median frame time from 2 s to 6 s after start (and then in
+## later windows); if the tank cannot hold ~50 fps, drop to Low (once).
+func _update_quality(raw_dt: float) -> void:
+	if quality_mode != 0 or tier == 0 or now < 2.0:
+		return
+	auto_samples.append(raw_dt)
+	if auto_samples.size() >= 240:
+		var s2 := auto_samples.duplicate()
+		s2.sort()
+		var med: float = s2[s2.size() / 2]
+		auto_samples.clear()
+		auto_checks += 1
+		if med > 1.0 / 48.0:
+			print("quality: median frame %.1f ms -> Low" % (med * 1000.0))
+			_apply_tier(0)
+
+
+func _refresh_quality_button() -> void:
+	if quality_button:
+		var q: String = QUALITY_NAMES[quality_mode]
+		if quality_mode == 0:
+			q += " (" + ("High" if tier == 1 else "Low") + ")"
+		quality_button.text = "Quality: " + q
+	if fps_toggle:
+		fps_toggle.text = "FPS " + ("on" if fps_on else "off")
+		fps_toggle.set_pressed_no_signal(fps_on)
+		fps_toggle.modulate.a = 1.0 if fps_on else 0.6
+
+
+## Small frame-rate readout (top left). Toggle: three-finger tap or Settings.
+func set_fps_overlay(on: bool) -> void:
+	fps_on = on
+	if fps_label:
+		fps_label.visible = on
+	_refresh_quality_button()
+	_save_settings()
+
+
+func _update_fps(raw_dt: float) -> void:
+	if not fps_on or fps_label == null:
+		return
+	fps_t += raw_dt
+	fps_frames += 1
+	fps_worst = maxf(fps_worst, raw_dt)
+	if fps_t >= 0.5:
+		var ms := fps_t / fps_frames * 1000.0
+		fps_label.text = "%d fps  %.1f ms  worst %.0f\n%s  3D %.2fx  fluid %s" % [
+			roundi(fps_frames / fps_t), ms, fps_worst * 1000.0,
+			"High" if tier == 1 else "Low", get_viewport().scaling_3d_scale,
+			"on" if fluid.running else "asleep"]
+		fps_t = 0.0
+		fps_frames = 0
+		fps_worst = 0.0
 
 
 # ------------------------------------------------------------------ settings
@@ -1380,7 +1643,7 @@ func apply_water(i: int) -> void:
 func set_petals(on: bool) -> void:
 	petals_on = on
 	for p in petals:
-		p.node.visible = on
+		p.node.visible = on and not p.lite_hidden
 	if petal_toggle and petal_toggle.button_pressed != on:
 		petal_toggle.set_pressed_no_signal(on)
 	_update_petal_toggle()
@@ -1393,11 +1656,16 @@ func _load_settings() -> void:
 		water_idx = int(cf.get_value("tank", "water", 0))
 		petals_on = bool(cf.get_value("tank", "petals", true))
 		start_fish = clampi(int(cf.get_value("tank", "fish", 3)), 1, MAX_FISH)
-		sound_on = bool(cf.get_value("sound", "on", true))
-		music_on = bool(cf.get_value("sound", "music", true))
-		volume = clampf(float(cf.get_value("sound", "volume", 0.8)), 0.0, 1.0)
+		# Settings saved before the audio fix (no "rev") may have Sound or Music
+		# switched off while hunting for the missing sound: start those fresh.
+		if int(cf.get_value("sound", "rev", 0)) >= SOUND_SETTINGS_REV:
+			sound_on = bool(cf.get_value("sound", "on", true))
+			music_on = bool(cf.get_value("sound", "music", true))
+			volume = clampf(float(cf.get_value("sound", "volume", 0.8)), 0.0, 1.0)
 		haptics_on = bool(cf.get_value("sound", "haptics", true))
 		fed_once = bool(cf.get_value("hints", "fed_once", false))
+		quality_mode = clampi(int(cf.get_value("perf", "quality", 0)), 0, 2)
+		fps_on = bool(cf.get_value("perf", "fps", false))
 
 
 func _save_settings() -> void:
@@ -1407,15 +1675,28 @@ func _save_settings() -> void:
 	cf.set_value("tank", "water", water_idx)
 	cf.set_value("tank", "petals", petals_on)
 	cf.set_value("tank", "fish", fish.size())
+	cf.set_value("sound", "rev", SOUND_SETTINGS_REV)
 	cf.set_value("sound", "on", sound_on)
 	cf.set_value("sound", "music", music_on)
 	cf.set_value("sound", "volume", volume)
 	cf.set_value("sound", "haptics", haptics_on)
 	cf.set_value("hints", "fed_once", fed_once)
+	cf.set_value("perf", "quality", quality_mode)
+	cf.set_value("perf", "fps", fps_on)
 	cf.save(SETTINGS_PATH)
 
 
 # ------------------------------------------------------------------ UI
+
+func _hide_sound_cue() -> void:
+	if sound_cue == null:
+		return
+	var c := sound_cue
+	sound_cue = null
+	var tw := c.create_tween()
+	tw.tween_property(c, "modulate:a", 0.0, 0.6)
+	tw.tween_callback(c.queue_free)
+
 
 func _build_ui() -> void:
 	var layer := CanvasLayer.new()
@@ -1450,6 +1731,42 @@ func _build_ui() -> void:
 		else:
 			open_settings())
 	ui_root.add_child(gear)
+
+	# Web only: browsers keep audio locked until the first touch. A small,
+	# quiet cue near the top left says so; it fades on the first tap.
+	if OS.has_feature("web") and sound_on:
+		sound_cue = Label.new()
+		sound_cue.text = "♪  tap for sound"
+		sound_cue.add_theme_font_size_override("font_size", 34)
+		sound_cue.add_theme_color_override("font_color", Color(ink, 0.78))
+		var csb := StyleBoxFlat.new()
+		csb.bg_color = Color(1, 1, 1, 0.5)
+		csb.set_corner_radius_all(36)
+		csb.content_margin_left = 30
+		csb.content_margin_right = 30
+		csb.content_margin_top = 12
+		csb.content_margin_bottom = 12
+		sound_cue.add_theme_stylebox_override("normal", csb)
+		sound_cue.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		sound_cue.position = Vector2(48, 98)
+		ui_root.add_child(sound_cue)
+		var ctw := sound_cue.create_tween().set_loops()
+		ctw.tween_property(sound_cue, "modulate:a", 0.55, 1.4).set_trans(Tween.TRANS_SINE)
+		ctw.tween_property(sound_cue, "modulate:a", 1.0, 1.4).set_trans(Tween.TRANS_SINE)
+
+	fps_label = Label.new()
+	fps_label.add_theme_font_size_override("font_size", 28)
+	fps_label.add_theme_color_override("font_color", Color(1, 1, 1, 0.95))
+	var fsb := StyleBoxFlat.new()
+	fsb.bg_color = Color(0.15, 0.14, 0.3, 0.45)
+	fsb.set_corner_radius_all(18)
+	fsb.set_content_margin_all(12)
+	fps_label.add_theme_stylebox_override("normal", fsb)
+	fps_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	fps_label.position = Vector2(40, 190)
+	fps_label.text = "-- fps"
+	fps_label.visible = fps_on
+	ui_root.add_child(fps_label)
 
 	settings_panel = PanelContainer.new()
 	var psb := StyleBoxFlat.new()
@@ -1545,6 +1862,30 @@ func _build_ui() -> void:
 		snd.ui_click(on)
 		haptic(20, 0.5))
 	trow.add_child(haptics_toggle)
+
+	var qrow := HBoxContainer.new()
+	qrow.add_theme_constant_override("separation", 16)
+	vb.add_child(qrow)
+	quality_button = _pill_button("", ink)
+	quality_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	quality_button.size_flags_stretch_ratio = 2.0
+	quality_button.add_theme_font_size_override("font_size", 34)
+	quality_button.pressed.connect(func():
+		snd.ui_click(true)
+		quality_mode = (quality_mode + 1) % 3
+		auto_samples.clear()
+		_apply_tier(0 if quality_mode == 2 else 1)
+		_save_settings())
+	qrow.add_child(quality_button)
+	fps_toggle = _pill_button("", ink)
+	fps_toggle.toggle_mode = true
+	fps_toggle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fps_toggle.add_theme_font_size_override("font_size", 34)
+	fps_toggle.toggled.connect(func(on):
+		snd.ui_click(on)
+		set_fps_overlay(on))
+	qrow.add_child(fps_toggle)
+	_refresh_quality_button()
 
 	var vrow := HBoxContainer.new()
 	vrow.add_theme_constant_override("separation", 20)

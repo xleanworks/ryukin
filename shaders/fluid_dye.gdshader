@@ -11,6 +11,7 @@ uniform sampler2D vel : filter_nearest, repeat_disable;
 uniform sampler2D dye : filter_nearest, repeat_disable;
 uniform float dt_cells = 2.4;
 uniform float decay = 0.97;
+uniform float fade_lin = 0.0015;
 uniform bool reset = false;
 
 void fragment() {
@@ -18,7 +19,7 @@ void fragment() {
 	vec2 v = f_vel(vel, uv);
 	float d = f_scalar_lin(dye, uv - v * dt_cells * texel) * 0.5 + 0.5;
 	vec2 px = uv / texel;
-	for (int i = 0; i < 16; i++) {
+	for (int i = 0; i < 32; i++) {
 		if (i >= splat_n) {
 			break;
 		}
@@ -27,7 +28,7 @@ void fragment() {
 		d += a.w * exp(-dot(dd, dd) / (a.z * a.z));
 	}
 	// Exponential fade plus a small linear one so it really reaches zero.
-	d = max(d * decay - 0.0015, 0.0);
+	d = max(d * decay - fade_lin, 0.0);
 	if (reset) {
 		d = 0.0;
 	}

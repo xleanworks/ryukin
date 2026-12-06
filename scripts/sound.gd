@@ -67,6 +67,9 @@ var sound_on := true
 var music_on := true
 var volume := 0.8
 var music_gain := 0.0  # fades 0..1
+var music_gain_set := -1.0
+var music_bus := 2
+var is_web := OS.has_feature("web")
 var screen_w := 1080.0
 
 
@@ -121,83 +124,130 @@ func _load(file: String, loop := false) -> AudioStream:
 		push_warning("missing sound " + path)
 		return null
 	var s: AudioStream = load(path)
+	if s == null:
+		push_warning("could not load sound " + path)
+		return null
+	# Looping is also set in the .import files (so the web's sample playback,
+	# which bakes the loop flag when the stream is first registered, loops too).
 	if loop:
 		if s is AudioStreamOggVorbis:
 			s.loop = true
 		elif s is AudioStreamWAV:
 			var w: AudioStreamWAV = s
-			w.loop_mode = AudioStreamWAV.LOOP_FORWARD
-			w.loop_begin = 0
-			w.loop_end = int(round(w.get_length() * w.mix_rate))
+			if w.loop_mode != AudioStreamWAV.LOOP_FORWARD:
+				w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+				w.loop_begin = 0
+				w.loop_end = int(round(w.get_length() * w.mix_rate))
 	return s
 
 
-func _bus(bus_name: String, send: String) -> int:
-	var i := AudioServer.get_bus_index(bus_name)
-	if i == -1:
-		AudioServer.add_bus()
-		i = AudioServer.bus_count - 1
-		AudioServer.set_bus_name(i, bus_name)
-	AudioServer.set_bus_send(i, send)
-	return i
+const BUS_NAMES := ["Master", "Ambience", "Music", "SFX", "Deep", "Swish"]
+const BUS_SENDS := ["", "Master", "Master", "Master", "SFX", "SFX"]
 
 
+## The buses come from res://default_bus_layout.tres, which the engine loads at
+## startup. They must NOT be created with AudioServer.add_bus() at runtime:
+## on the web (Godot 4.3 "sample" playback) add_bus(-1) inserts the browser-side
+## bus at the wrong index (Bus.addAt -> move(id, -1) -> splice(-2)), so the
+## browser's bus graph no longer matches the engine's: Master ends up sending
+## into Deep -> Swish -> SFX -> Master, a loop that never reaches the speakers.
+## That was the "no sound" bug. If the layout is somehow missing we grow the
+## bus list with bus_count (which the web driver mirrors in order) instead.
 func _setup_buses() -> void:
-	if AudioServer.get_bus_effect_count(0) == 0:
-		if ClassDB.class_exists("AudioEffectHardLimiter"):
-			var lim = ClassDB.instantiate("AudioEffectHardLimiter")
-			lim.set("ceiling_db", -1.5)
+	var ok := AudioServer.bus_count >= BUS_NAMES.size()
+	for i in BUS_NAMES.size():
+		if ok and AudioServer.get_bus_index(BUS_NAMES[i]) != i:
+			ok = false
+	if not ok:
+		push_warning("sound: bus layout missing, building it in order")
+		AudioServer.bus_count = BUS_NAMES.size()
+		for i in range(1, BUS_NAMES.size()):
+			AudioServer.set_bus_name(i, BUS_NAMES[i])
+		for i in range(1, BUS_NAMES.size()):
+			AudioServer.set_bus_send(i, BUS_SENDS[i])
+		if AudioServer.get_bus_effect_count(0) == 0:
+			var lim := AudioEffectHardLimiter.new()
+			lim.ceiling_db = -1.5
 			AudioServer.add_bus_effect(0, lim)
-		else:
-			var lim2 := AudioEffectLimiter.new()
-			lim2.ceiling_db = -1.5
-			AudioServer.add_bus_effect(0, lim2)
-	_bus("Ambience", "Master")
-	_bus("Music", "Master")
-	_bus("SFX", "Master")
-	var deep := _bus("Deep", "SFX")
-	if AudioServer.get_bus_effect_count(deep) == 0:
-		var lp := AudioEffectLowPassFilter.new()
-		lp.cutoff_hz = 1500.0
-		lp.resonance = 0.6
-		AudioServer.add_bus_effect(deep, lp)
-		var rv := AudioEffectReverb.new()
-		rv.room_size = 0.45
-		rv.damping = 0.7
-		rv.spread = 0.6
-		rv.hipass = 0.1
-		rv.dry = 0.85
-		rv.wet = 0.28
-		rv.predelay_msec = 18.0
-		AudioServer.add_bus_effect(deep, rv)
-	var sw := _bus("Swish", "SFX")
-	if AudioServer.get_bus_effect_count(sw) == 0:
-		swish_lp = AudioEffectLowPassFilter.new()
-		swish_lp.cutoff_hz = 600.0
-		AudioServer.add_bus_effect(sw, swish_lp)
-	else:
-		swish_lp = AudioServer.get_bus_effect(sw, 0)
+		var deep := AudioServer.get_bus_index("Deep")
+		if AudioServer.get_bus_effect_count(deep) == 0:
+			var lp := AudioEffectLowPassFilter.new()
+			lp.cutoff_hz = 1500.0
+			AudioServer.add_bus_effect(deep, lp)
+		var swb := AudioServer.get_bus_index("Swish")
+		if AudioServer.get_bus_effect_count(swb) == 0:
+			AudioServer.add_bus_effect(swb, AudioEffectLowPassFilter.new())
+	for i in AudioServer.bus_count:
+		AudioServer.set_bus_mute(i, false)
+		if i > 0:
+			AudioServer.set_bus_volume_db(i, 0.0)
+	var sw := AudioServer.get_bus_index("Swish")
+	if AudioServer.get_bus_effect_count(sw) > 0:
+		swish_lp = AudioServer.get_bus_effect(sw, 0) as AudioEffectLowPassFilter
+	music_bus = AudioServer.get_bus_index("Music")
+	# On the web every player uses the browser's native sample playback, which
+	# ignores bus effects, while the engine would still run the reverb / filters
+	# on silence every mix. Switch them off there; the sounds themselves carry
+	# their underwater character.
+	if is_web:
+		for i in AudioServer.bus_count:
+			for e in AudioServer.get_bus_effect_count(i):
+				AudioServer.set_bus_effect_enabled(i, e, false)
 
 
-## Called on the first touch (web audio needs a user gesture).
+## Called on the first touch (web audio needs a user gesture). On the web the
+## browser only unlocks audio on the touch's *release* (touchend counts as a
+## user activation, touchstart does not), so kick() runs again on release and
+## restarts anything that did not get going.
 func start() -> void:
 	if started:
+		kick()
 		return
 	started = true
 	if ambience.stream:
+		ambience.volume_db = AMBIENCE_DB - 30.0
 		ambience.play(randf() * 10.0)
 		var tw := create_tween()
-		tw.tween_property(ambience, "volume_db", AMBIENCE_DB, 2.5).from(-40.0)
+		tw.tween_property(ambience, "volume_db", AMBIENCE_DB, 2.5)
 	if music_on and pad.stream:
 		pad.play(randf() * 20.0)
-	chime_t = randf_range(2.0, 4.0)
+	chime_t = randf_range(1.0, 2.5)
+
+
+## Makes sure the beds are playing (after the first release on the web, or
+## after the app comes back from the background).
+func kick() -> void:
+	if not started:
+		return
+	if ambience.stream and not ambience.playing:
+		ambience.play(randf() * 10.0)
+	if music_on and pad.stream and not pad.playing:
+		pad.play(randf() * 20.0)
+
+
+## One line per bus and bed player, for logs (headless tests, bug reports).
+func debug_state() -> String:
+	var out := "audio driver=%s mix_rate=%d started=%s sound_on=%s music_on=%s volume=%.2f\n" % [
+		ProjectSettings.get_setting("audio/driver/driver", "?"),
+		int(AudioServer.get_mix_rate()), started, sound_on, music_on, volume]
+	for i in AudioServer.bus_count:
+		out += "  bus %d %-8s vol=%6.1f dB mute=%s send=%s fx=%d\n" % [i, AudioServer.get_bus_name(i),
+			AudioServer.get_bus_volume_db(i), AudioServer.is_bus_mute(i), AudioServer.get_bus_send(i),
+			AudioServer.get_bus_effect_count(i)]
+	out += "  ambience playing=%s stream=%s vol=%.1f\n" % [ambience.playing, ambience.stream != null, ambience.volume_db]
+	out += "  pad      playing=%s stream=%s vol=%.1f\n" % [pad.playing, pad.stream != null, pad.volume_db]
+	var n := 0
+	for k in streams:
+		n += (streams[k] as Array).size()
+	out += "  event streams loaded=%d" % n
+	return out
 
 
 func apply_settings() -> void:
 	AudioServer.set_bus_mute(0, not sound_on)
 	AudioServer.set_bus_volume_db(0, linear_to_db(maxf(volume, 0.0001)))
-	if started and music_on and pad.stream and not pad.playing:
-		pad.play(randf() * 20.0)
+	if started and sound_on:
+		kick()
 
 
 ## Plays one event sound.
@@ -281,7 +331,9 @@ func _process(dt: float) -> void:
 	# Music: the pad fades with the toggle; chimes are sparse, wandering steps.
 	var want := 1.0 if (music_on and started) else 0.0
 	music_gain = move_toward(music_gain, want, dt * 0.5)
-	AudioServer.set_bus_volume_db(AudioServer.get_bus_index("Music"), linear_to_db(maxf(music_gain, 0.0001)))
+	if absf(music_gain - music_gain_set) > 0.002 or (music_gain == want and music_gain != music_gain_set):
+		music_gain_set = music_gain
+		AudioServer.set_bus_volume_db(music_bus, linear_to_db(maxf(music_gain, 0.0001)))
 	if music_gain <= 0.0 and pad.playing:
 		pad.stop()
 	if music_on and started and sound_on:

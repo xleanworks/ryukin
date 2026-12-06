@@ -54,6 +54,6 @@ float f_scalar_lin(sampler2D t, vec2 uv) {
 // Velocity splats from touches and fish, in cell units:
 //   splat_a = (x, y, radius, dye)   splat_b = (vx, vy, radial push, swirl)
 // (velocities normalised like the state).
-uniform vec4 splat_a[16];
-uniform vec4 splat_b[16];
+uniform vec4 splat_a[32];
+uniform vec4 splat_b[32];
 uniform int splat_n = 0;
