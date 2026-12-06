@@ -38,8 +38,8 @@ const OUT_GAIN := 2.0                # must match fluid_out.gdshader
 const CURL_GAIN := 3.0
 const P_RANGE := 24.0
 const MAX_SPLATS := 32
-const SETTLE := 1.5                  # velocity damping rate (1/s): swirls linger ~3 s
-const DYE_FADE := 1.3                # dye fade rate (1/s)
+const SETTLE := 1.25                 # velocity damping rate (1/s): swirls linger ~3 s
+const DYE_FADE := 1.1                # dye fade rate (1/s)
 const CALM_HOLD := 0.5               # s of calm before the GPU chain sleeps
 
 var vel_a: SubViewport

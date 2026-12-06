@@ -1073,7 +1073,7 @@ func _inject_strokes(dt: float) -> void:
 			var L2 := p0.distance_to(st.pos)
 			var r2 := 70.0
 			var k2 := clampf(L2 / r2, 0.15, 1.0)
-			fluid.splat(st.pos, st.vel * 0.3 * k2 * fall, r2, 0.0, 0.0, 0.04 * fall)
+			fluid.splat(st.pos, st.vel * 0.4 * k2 * fall, r2, 0.0, 0.0, 0.07 * fall)
 	for id in gone:
 		strokes.erase(id)
 
@@ -1266,8 +1266,8 @@ func _process(dt: float) -> void:
 		var bp: Vector3 = b.node.position
 		var fl := flow_at(bp)
 		bp.y += b.vel * dt
-		bp.x += (sin(b.ph * 7.0) * 0.09 + fl.x) * dt
-		bp.y += fl.y * 0.6 * dt
+		bp.x += (sin(b.ph * 7.0) * 0.09 + fl.x * 1.1) * dt
+		bp.y += fl.y * 1.0 * dt
 		bp.z += (cos(b.ph * 5.3) * 0.04 + fl.z) * dt
 		b.node.position = bp
 		# Bubbles grow a little as the pressure drops on the way up.
@@ -1315,12 +1315,14 @@ func _process(dt: float) -> void:
 			else:
 				var fall := -0.08 if p.kind == 0 else -0.05
 				var fl := flow_at(pp)
-				p.vel.y = lerpf(p.vel.y, fall, dt * 0.5)
-				p.vel.x = lerpf(p.vel.x, fl.x * 1.5, dt * 0.8)
-				p.vel.y += fl.y * dt * 2.5
+				var fsw := fluid_sample(pp)
+				# Petals ride the currents (and so spiral round a vortex) with
+				# a little lag; calm water lets them settle back to a lazy fall.
+				var stir := clampf(Vector2(fsw.x, fsw.y).length() * 3.0, 0.0, 1.0)
+				var target := Vector3(fl.x * 1.6, fall + fl.y * 1.6, fl.z * 1.5)
+				p.vel = p.vel.lerp(target, minf(1.0, dt * lerpf(0.7, 2.6, stir)))
 				# Swirling water spins the petal faster.
-				p.spin += fluid_sample(pp).w * dt * 0.6
-				p.vel.z = lerpf(p.vel.z, fl.z * 1.5, dt * 0.8)
+				p.spin += fsw.w * dt * 1.1
 				pp += p.vel * dt
 				pp.x += sin(p.ph * 0.9) * 0.05 * dt
 				p.node.position = pp
@@ -1763,7 +1765,7 @@ func _build_ui() -> void:
 	fsb.set_content_margin_all(12)
 	fps_label.add_theme_stylebox_override("normal", fsb)
 	fps_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	fps_label.position = Vector2(40, 190)
+	fps_label.position = Vector2(36, 24)
 	fps_label.text = "-- fps"
 	fps_label.visible = fps_on
 	ui_root.add_child(fps_label)

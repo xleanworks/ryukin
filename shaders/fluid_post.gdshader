@@ -28,7 +28,7 @@ uniform vec3 tint : source_color = vec3(0.93, 0.93, 1.0);
 uniform float tint_amount = 0.035;
 uniform float flow_time = 0.0;
 uniform float wisp = 1.0;       // wisp strength (quality / taste)
-uniform float wisp_scale = 5.0; // noise tiles per screen height
+uniform float wisp_scale = 8.0; // noise tiles per screen height
 uniform vec4 pulses[4];         // (x, y) uv, age (s), strength; age < 0 = unused
 uniform float pulse_speed = 0.55; // screen heights / s
 
@@ -74,7 +74,7 @@ void fragment() {
 		vec2 n = mix(n0, n1, bl) - 0.5;
 		// Fine filaments: the noise gradient, stretched across the flow.
 		vec2 across = vs > 1e-4 ? vec2(-v.y, v.x) / vs : vec2(0.0);
-		off += (n * 0.006 + across * n.x * 0.01) * wk;
+		off += (n * 0.005 + across * n.x * 0.008) * wk;
 		streak = (n.x + n.y) * wk;
 	}
 
@@ -114,6 +114,6 @@ void fragment() {
 	col += spec_color * spec * rim * pow(max(facing, 0.0), 3.0) * 0.35;
 	col *= 1.0 - 0.1 * rim * max(-facing, 0.0);
 	// Wisps catch a little light; pulses a faint bright crest.
-	col += spec_color * (max(streak, 0.0) * 0.07 + ring_light * 0.05) * strength;
+	col += spec_color * (max(streak, 0.0) * 0.1 + ring_light * 0.06) * strength;
 	COLOR = vec4(col, 1.0);
 }

@@ -418,25 +418,27 @@ func step(dt: float, world) -> void:
 	# Its own steering then brings it back.
 	var fs: Vector4 = world.fluid_sample(position)
 	var ff := Vector3(fs.x, fs.y, fs.z)
-	fluid_drift = fluid_drift.lerp(ff * 0.6, minf(1.0, dt * 5.0))
+	fluid_drift = fluid_drift.lerp(ff * 0.85, minf(1.0, dt * 5.0))
 	position += fluid_drift * dt
 	var hf := Vector2(ff.x, ff.z)
 	var fmag := ff.length()
 	if hf.length() > 0.05 and flee_t <= 0.0:
 		var fy := atan2(-hf.y, hf.x)
 		var dyf := wrapf(fy - yaw, -PI, PI)
-		var ts := dyf * clampf(hf.length() * 0.9, 0.0, 1.2) * dt * 2.2
+		var ts := dyf * clampf(hf.length() * 1.1, 0.0, 1.4) * dt * 2.8
 		yaw += ts
 		turn_rate += ts / maxf(dt, 0.0001) * 0.5
 	if fmag > 0.02:
-		pitch = clampf(pitch + fs.w * 0.2 * dt + ff.y * 0.6 * dt, -0.7, 0.7)
-		roll = clampf(roll + fs.w * 0.25 * dt, -0.8, 0.8)
+		# Swirls tumble it: the screen-plane curl pitches the nose round with the
+		# vortex and rolls the body; its own steering rights it afterwards.
+		pitch = clampf(pitch + fs.w * 0.45 * dt + ff.y * 0.8 * dt, -0.95, 0.95)
+		roll = clampf(roll + fs.w * 0.6 * dt, -1.0, 1.0)
 
 	position = world.clamp_inside(position, 0.0, top_free, size)
 	# Fins trail in the water moving past them: current minus own motion.
-	var rel_f := fl * 6.0 + ff * 1.5 - heading() * speed * 0.25
+	var rel_f := fl * 6.0 + ff * 2.6 - heading() * speed * 0.25
 	var fl_local: Vector3 = basis.inverse() * rel_f
-	flow_local = flow_local.lerp(fl_local.limit_length(0.55), minf(1.0, dt * 4.0))
+	flow_local = flow_local.lerp(fl_local.limit_length(0.8), minf(1.0, dt * 4.0))
 	fin_mat.set_shader_parameter("flow", flow_local)
 
 	roll = lerpf(roll, clampf(-turn_rate * 0.32, -0.6, 0.6), minf(1.0, dt * 3.0))

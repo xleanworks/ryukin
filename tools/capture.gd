@@ -65,6 +65,7 @@ func _process(delta: float) -> bool:
 		"settings":
 			if _once("open"):
 				main.open_settings()
+				main.set_fps_overlay(true)
 		"night":
 			if _once("night"):
 				main.apply_water(4)
